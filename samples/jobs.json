@@ -2647,5 +2647,1367 @@
       ],
       "responsibilities": []
     }
+  },
+  {
+    "job_id": "21",
+    "role": "ai-product",
+    "job": {
+      "title": "(Sr.) Applied AI Software Engineer in Mac Agent",
+      "company": "Trend Micro 趨勢科技",
+      "min_years": null,
+      "requirements": [
+        {
+          "skill": "AI Coding Assistant",
+          "original_text": "",
+          "category": "llm",
+          "required": true
+        },
+        {
+          "skill": "Context Engineering",
+          "original_text": "",
+          "category": "llm",
+          "required": true
+        },
+        {
+          "skill": "Agent Tool Development",
+          "original_text": "",
+          "category": "llm",
+          "required": true
+        },
+        {
+          "skill": "macOS Development",
+          "original_text": "",
+          "category": "framework",
+          "required": true
+        },
+        {
+          "skill": "Swift",
+          "original_text": "",
+          "category": "language",
+          "required": true,
+          "any_of": "g1"
+        },
+        {
+          "skill": "Objective-C",
+          "original_text": "",
+          "category": "language",
+          "required": true,
+          "any_of": "g1"
+        },
+        {
+          "skill": "Python",
+          "original_text": "",
+          "category": "language",
+          "required": true,
+          "any_of": "g1"
+        },
+        {
+          "skill": "JavaScript",
+          "original_text": "",
+          "category": "language",
+          "required": true,
+          "any_of": "g1"
+        },
+        {
+          "skill": "Golang",
+          "original_text": "",
+          "category": "language",
+          "required": true,
+          "any_of": "g1"
+        },
+        {
+          "skill": "Selenium",
+          "original_text": "",
+          "category": "framework",
+          "required": true,
+          "any_of": "g2"
+        },
+        {
+          "skill": "pytest",
+          "original_text": "",
+          "category": "framework",
+          "required": true,
+          "any_of": "g2"
+        },
+        {
+          "skill": "Robot Framework",
+          "original_text": "",
+          "category": "framework",
+          "required": true,
+          "any_of": "g2"
+        },
+        {
+          "skill": "Xcode",
+          "original_text": "",
+          "category": "framework",
+          "required": true
+        },
+        {
+          "skill": "macOS Debugging Tools",
+          "original_text": "",
+          "category": "other",
+          "required": true
+        },
+        {
+          "skill": "Code Signing",
+          "original_text": "",
+          "category": "other",
+          "required": true
+        },
+        {
+          "skill": "Entitlements",
+          "original_text": "",
+          "category": "other",
+          "required": true
+        },
+        {
+          "skill": "App Sandboxing",
+          "original_text": "",
+          "category": "other",
+          "required": true
+        },
+        {
+          "skill": "Notarization",
+          "original_text": "",
+          "category": "other",
+          "required": true
+        },
+        {
+          "skill": "Git",
+          "original_text": "",
+          "category": "infra",
+          "required": true
+        },
+        {
+          "skill": "CI/CD",
+          "original_text": "",
+          "category": "infra",
+          "required": true
+        },
+        {
+          "skill": "Cross-platform Framework",
+          "original_text": "",
+          "category": "framework",
+          "required": false
+        },
+        {
+          "skill": "App Store Publishing",
+          "original_text": "",
+          "category": "other",
+          "required": false
+        },
+        {
+          "skill": "Performance Optimization",
+          "original_text": "",
+          "category": "other",
+          "required": false
+        },
+        {
+          "skill": "Test Management Platform",
+          "original_text": "",
+          "category": "other",
+          "required": false
+        },
+        {
+          "skill": "Enterprise Network",
+          "original_text": "",
+          "category": "infra",
+          "required": false
+        },
+        {
+          "skill": "Virtualization",
+          "original_text": "",
+          "category": "infra",
+          "required": false
+        },
+        {
+          "skill": "Cloud Technology",
+          "original_text": "",
+          "category": "infra",
+          "required": false
+        }
+      ],
+      "responsibilities": []
+    }
+  },
+  {
+    "job_id": "22",
+    "role": "ai-app",
+    "job": {
+      "title": "AI Software Engineer (TrendAI IQ Team)",
+      "company": "Trend Micro 趨勢科技",
+      "min_years": 0,
+      "requirements": [
+        {
+          "skill": "Python",
+          "original_text": "",
+          "category": "language",
+          "required": true,
+          "any_of": "g1"
+        },
+        {
+          "skill": "TypeScript",
+          "original_text": "",
+          "category": "language",
+          "required": true,
+          "any_of": "g1"
+        },
+        {
+          "skill": "JavaScript",
+          "original_text": "",
+          "category": "language",
+          "required": true,
+          "any_of": "g1"
+        },
+        {
+          "skill": "C#",
+          "original_text": "",
+          "category": "language",
+          "required": true,
+          "any_of": "g1"
+        },
+        {
+          "skill": "Database",
+          "original_text": "",
+          "category": "data",
+          "required": true
+        },
+        {
+          "skill": "REST API",
+          "original_text": "",
+          "category": "other",
+          "required": true
+        },
+        {
+          "skill": "LLM",
+          "original_text": "",
+          "category": "llm",
+          "required": true
+        },
+        {
+          "skill": "AI Agent",
+          "original_text": "",
+          "category": "llm",
+          "required": true
+        },
+        {
+          "skill": "MCP",
+          "original_text": "",
+          "category": "llm",
+          "required": true
+        },
+        {
+          "skill": "AI Development Tools",
+          "original_text": "",
+          "category": "other",
+          "required": true
+        },
+        {
+          "skill": "Automated Testing",
+          "original_text": "",
+          "category": "other",
+          "required": true
+        },
+        {
+          "skill": "React",
+          "original_text": "",
+          "category": "framework",
+          "required": false
+        },
+        {
+          "skill": "FastAPI",
+          "original_text": "",
+          "category": "framework",
+          "required": false
+        },
+        {
+          "skill": ".NET Core",
+          "original_text": "",
+          "category": "framework",
+          "required": false
+        },
+        {
+          "skill": "UI/UX Design",
+          "original_text": "",
+          "category": "other",
+          "required": false
+        },
+        {
+          "skill": "RAG",
+          "original_text": "",
+          "category": "llm",
+          "required": false
+        },
+        {
+          "skill": "LangGraph",
+          "original_text": "",
+          "category": "framework",
+          "required": false
+        },
+        {
+          "skill": "AI Application Evaluation",
+          "original_text": "",
+          "category": "llm",
+          "required": false
+        },
+        {
+          "skill": "Observability",
+          "original_text": "",
+          "category": "infra",
+          "required": false
+        },
+        {
+          "skill": "Context Engineering",
+          "original_text": "",
+          "category": "llm",
+          "required": false
+        },
+        {
+          "skill": "Cloud Platform",
+          "original_text": "",
+          "category": "infra",
+          "required": false
+        },
+        {
+          "skill": "Docker",
+          "original_text": "",
+          "category": "infra",
+          "required": false
+        },
+        {
+          "skill": "CI/CD",
+          "original_text": "",
+          "category": "infra",
+          "required": false
+        },
+        {
+          "skill": "SQL",
+          "original_text": "",
+          "category": "data",
+          "required": false
+        },
+        {
+          "skill": "KQL",
+          "original_text": "",
+          "category": "data",
+          "required": false
+        },
+        {
+          "skill": "Azure Data Explorer",
+          "original_text": "",
+          "category": "data",
+          "required": false
+        },
+        {
+          "skill": "Knowledge Graph",
+          "original_text": "",
+          "category": "data",
+          "required": false
+        }
+      ],
+      "responsibilities": []
+    }
+  },
+  {
+    "job_id": "23",
+    "role": "ml",
+    "job": {
+      "title": "Global TODAY_Machine Learning Engineer",
+      "company": "LINE Taiwan",
+      "min_years": 2,
+      "requirements": [
+        {
+          "skill": "Recommender Systems",
+          "original_text": "",
+          "category": "ml",
+          "required": true
+        },
+        {
+          "skill": "Python",
+          "original_text": "",
+          "category": "language",
+          "required": true
+        },
+        {
+          "skill": "PyTorch",
+          "original_text": "",
+          "category": "framework",
+          "required": true,
+          "any_of": "g1"
+        },
+        {
+          "skill": "TensorFlow",
+          "original_text": "",
+          "category": "framework",
+          "required": true,
+          "any_of": "g1"
+        },
+        {
+          "skill": "Machine Learning",
+          "original_text": "",
+          "category": "ml",
+          "required": true
+        },
+        {
+          "skill": "SQL",
+          "original_text": "",
+          "category": "data",
+          "required": true
+        },
+        {
+          "skill": "Data Quality Checking",
+          "original_text": "",
+          "category": "data",
+          "required": true
+        },
+        {
+          "skill": "ML Model Deployment",
+          "original_text": "",
+          "category": "infra",
+          "required": true
+        },
+        {
+          "skill": "Offline Evaluation",
+          "original_text": "",
+          "category": "ml",
+          "required": true
+        },
+        {
+          "skill": "A/B Testing",
+          "original_text": "",
+          "category": "ml",
+          "required": true
+        },
+        {
+          "skill": "AI Coding Agent",
+          "original_text": "",
+          "category": "other",
+          "required": true
+        },
+        {
+          "skill": "User Representation Learning",
+          "original_text": "",
+          "category": "ml",
+          "required": false
+        },
+        {
+          "skill": "NLP",
+          "original_text": "",
+          "category": "ml",
+          "required": false,
+          "any_of": "g2"
+        },
+        {
+          "skill": "Multimodal Learning",
+          "original_text": "",
+          "category": "ml",
+          "required": false,
+          "any_of": "g2"
+        },
+        {
+          "skill": "LLM",
+          "original_text": "",
+          "category": "llm",
+          "required": false,
+          "any_of": "g2"
+        },
+        {
+          "skill": "Spark",
+          "original_text": "",
+          "category": "data",
+          "required": false
+        },
+        {
+          "skill": "Experiment Tracking",
+          "original_text": "",
+          "category": "ml",
+          "required": false
+        },
+        {
+          "skill": "Model Context Protocol",
+          "original_text": "",
+          "category": "other",
+          "required": false
+        }
+      ],
+      "responsibilities": []
+    }
+  },
+  {
+    "job_id": "24",
+    "role": "ml",
+    "job": {
+      "title": "機器學習工程師",
+      "company": "瑞昱半導體",
+      "min_years": 0,
+      "requirements": [
+        {
+          "skill": "Python",
+          "original_text": "",
+          "category": "language",
+          "required": true
+        },
+        {
+          "skill": "Machine Learning",
+          "original_text": "",
+          "category": "ml",
+          "required": true
+        },
+        {
+          "skill": "Machine Learning Framework",
+          "original_text": "",
+          "category": "framework",
+          "required": true
+        },
+        {
+          "skill": "LLM",
+          "original_text": "",
+          "category": "llm",
+          "required": true
+        },
+        {
+          "skill": "Academic Paper Reading",
+          "original_text": "",
+          "category": "other",
+          "required": true
+        },
+        {
+          "skill": "Data Analysis",
+          "original_text": "",
+          "category": "data",
+          "required": true
+        },
+        {
+          "skill": "Data Visualization",
+          "original_text": "",
+          "category": "data",
+          "required": true
+        },
+        {
+          "skill": "Data Cleaning",
+          "original_text": "",
+          "category": "data",
+          "required": true
+        },
+        {
+          "skill": "ML Pipeline",
+          "original_text": "",
+          "category": "ml",
+          "required": true
+        },
+        {
+          "skill": "Data Pipeline",
+          "original_text": "",
+          "category": "data",
+          "required": true
+        },
+        {
+          "skill": "Experiment Design",
+          "original_text": "",
+          "category": "other",
+          "required": true
+        },
+        {
+          "skill": "Time Series Analysis and Forecasting",
+          "original_text": "",
+          "category": "ml",
+          "required": false
+        },
+        {
+          "skill": "NLP",
+          "original_text": "",
+          "category": "ml",
+          "required": false
+        },
+        {
+          "skill": "Deep Reinforcement Learning",
+          "original_text": "",
+          "category": "ml",
+          "required": false
+        },
+        {
+          "skill": "Graph Neural Network",
+          "original_text": "",
+          "category": "ml",
+          "required": false
+        },
+        {
+          "skill": "LangChain",
+          "original_text": "",
+          "category": "llm",
+          "required": false
+        },
+        {
+          "skill": "LlamaIndex",
+          "original_text": "",
+          "category": "llm",
+          "required": false
+        },
+        {
+          "skill": "vLLM",
+          "original_text": "",
+          "category": "llm",
+          "required": false
+        },
+        {
+          "skill": "LLaMA Factory",
+          "original_text": "",
+          "category": "llm",
+          "required": false
+        },
+        {
+          "skill": "RAG",
+          "original_text": "",
+          "category": "llm",
+          "required": false
+        },
+        {
+          "skill": "Vector Database",
+          "original_text": "",
+          "category": "data",
+          "required": false
+        },
+        {
+          "skill": "AI Agentic Workflow",
+          "original_text": "",
+          "category": "llm",
+          "required": false
+        },
+        {
+          "skill": "MLOps",
+          "original_text": "",
+          "category": "infra",
+          "required": false
+        },
+        {
+          "skill": "MLflow",
+          "original_text": "",
+          "category": "infra",
+          "required": false
+        },
+        {
+          "skill": "SystemVerilog",
+          "original_text": "",
+          "category": "language",
+          "required": false
+        },
+        {
+          "skill": "SystemVerilog Assertions",
+          "original_text": "",
+          "category": "language",
+          "required": false
+        },
+        {
+          "skill": "UVM",
+          "original_text": "",
+          "category": "framework",
+          "required": false
+        },
+        {
+          "skill": "Design Verification",
+          "original_text": "",
+          "category": "other",
+          "required": false
+        }
+      ],
+      "responsibilities": []
+    }
+  },
+  {
+    "job_id": "25",
+    "role": "ml",
+    "job": {
+      "title": "生成式 AI 解決方案工程師 (GenAI Solution Engineer)",
+      "company": "群聯電子",
+      "min_years": 0,
+      "requirements": [
+        {
+          "skill": "PyTorch",
+          "original_text": "",
+          "category": "framework",
+          "required": true
+        },
+        {
+          "skill": "TensorFlow",
+          "original_text": "",
+          "category": "framework",
+          "required": true
+        },
+        {
+          "skill": "Generative AI",
+          "original_text": "",
+          "category": "llm",
+          "required": true
+        },
+        {
+          "skill": "Data Preprocessing",
+          "original_text": "",
+          "category": "data",
+          "required": true
+        },
+        {
+          "skill": "Data Augmentation",
+          "original_text": "",
+          "category": "data",
+          "required": true
+        },
+        {
+          "skill": "Data Cleaning",
+          "original_text": "",
+          "category": "data",
+          "required": true
+        },
+        {
+          "skill": "Data Visualization",
+          "original_text": "",
+          "category": "data",
+          "required": true
+        },
+        {
+          "skill": "Feature Engineering",
+          "original_text": "",
+          "category": "ml",
+          "required": true
+        },
+        {
+          "skill": "Model Evaluation",
+          "original_text": "",
+          "category": "ml",
+          "required": true
+        },
+        {
+          "skill": "MLOps",
+          "original_text": "",
+          "category": "ml",
+          "required": false
+        },
+        {
+          "skill": "Python",
+          "original_text": "",
+          "category": "language",
+          "required": true
+        },
+        {
+          "skill": "Linux",
+          "original_text": "",
+          "category": "infra",
+          "required": true
+        },
+        {
+          "skill": "Docker",
+          "original_text": "",
+          "category": "infra",
+          "required": true
+        },
+        {
+          "skill": "Version Control",
+          "original_text": "",
+          "category": "infra",
+          "required": true
+        },
+        {
+          "skill": "GPU Acceleration",
+          "original_text": "",
+          "category": "infra",
+          "required": true
+        }
+      ],
+      "responsibilities": []
+    }
+  },
+  {
+    "job_id": "26",
+    "role": "ml",
+    "job": {
+      "title": "生成式 AI 架構工程師 (GenAI Architecture Engineer)",
+      "company": "群聯電子",
+      "min_years": 0,
+      "requirements": [
+        {
+          "skill": "Deep Learning",
+          "original_text": "",
+          "category": "ml",
+          "required": true
+        },
+        {
+          "skill": "High-Performance Computing",
+          "original_text": "",
+          "category": "infra",
+          "required": true
+        },
+        {
+          "skill": "Model Compression",
+          "original_text": "",
+          "category": "ml",
+          "required": true
+        },
+        {
+          "skill": "Python",
+          "original_text": "",
+          "category": "language",
+          "required": true
+        },
+        {
+          "skill": "Statistical Analysis",
+          "original_text": "",
+          "category": "data",
+          "required": true
+        },
+        {
+          "skill": "Experimental Design",
+          "original_text": "",
+          "category": "other",
+          "required": true
+        },
+        {
+          "skill": "Linux",
+          "original_text": "",
+          "category": "infra",
+          "required": true
+        },
+        {
+          "skill": "Docker",
+          "original_text": "",
+          "category": "infra",
+          "required": true
+        },
+        {
+          "skill": "GPU Acceleration",
+          "original_text": "",
+          "category": "infra",
+          "required": true
+        },
+        {
+          "skill": "Academic Research",
+          "original_text": "",
+          "category": "other",
+          "required": true
+        },
+        {
+          "skill": "Inference Optimization",
+          "original_text": "",
+          "category": "ml",
+          "required": true
+        },
+        {
+          "skill": "Performance Analysis",
+          "original_text": "",
+          "category": "other",
+          "required": true
+        }
+      ],
+      "responsibilities": []
+    }
+  },
+  {
+    "job_id": "27",
+    "role": "ai-app",
+    "job": {
+      "title": "AI應用與平台開發",
+      "company": "廣達電腦",
+      "min_years": 0,
+      "requirements": [
+        {
+          "skill": "Python",
+          "original_text": "",
+          "category": "language",
+          "required": true
+        },
+        {
+          "skill": "Linux",
+          "original_text": "",
+          "category": "infra",
+          "required": true
+        },
+        {
+          "skill": "Docker",
+          "original_text": "",
+          "category": "infra",
+          "required": true
+        },
+        {
+          "skill": "API Development",
+          "original_text": "",
+          "category": "framework",
+          "required": true
+        },
+        {
+          "skill": "LLM Application Development",
+          "original_text": "",
+          "category": "llm",
+          "required": true
+        },
+        {
+          "skill": "RAG",
+          "original_text": "",
+          "category": "llm",
+          "required": true
+        },
+        {
+          "skill": "Agentic AI",
+          "original_text": "",
+          "category": "llm",
+          "required": true
+        },
+        {
+          "skill": "Tool Use",
+          "original_text": "",
+          "category": "llm",
+          "required": true
+        },
+        {
+          "skill": "Context Management",
+          "original_text": "",
+          "category": "llm",
+          "required": true
+        },
+        {
+          "skill": "LLM Inference",
+          "original_text": "",
+          "category": "llm",
+          "required": true
+        },
+        {
+          "skill": "GPU Deployment",
+          "original_text": "",
+          "category": "infra",
+          "required": true
+        },
+        {
+          "skill": "Requirement Analysis",
+          "original_text": "",
+          "category": "other",
+          "required": true
+        },
+        {
+          "skill": "Local LLM Inference Infrastructure",
+          "original_text": "",
+          "category": "infra",
+          "required": true
+        },
+        {
+          "skill": "MCP",
+          "original_text": "",
+          "category": "llm",
+          "required": true
+        },
+        {
+          "skill": "Harness",
+          "original_text": "",
+          "category": "llm",
+          "required": true
+        },
+        {
+          "skill": "Deep Research",
+          "original_text": "",
+          "category": "llm",
+          "required": true
+        },
+        {
+          "skill": "ARM",
+          "original_text": "",
+          "category": "infra",
+          "required": false
+        },
+        {
+          "skill": "GPU Computing",
+          "original_text": "",
+          "category": "infra",
+          "required": false
+        },
+        {
+          "skill": "AI Server",
+          "original_text": "",
+          "category": "infra",
+          "required": false
+        },
+        {
+          "skill": "Agent Framework",
+          "original_text": "",
+          "category": "llm",
+          "required": false
+        },
+        {
+          "skill": "Vector Database",
+          "original_text": "",
+          "category": "data",
+          "required": false
+        }
+      ],
+      "responsibilities": []
+    }
+  },
+  {
+    "job_id": "28",
+    "role": "ai-app",
+    "job": {
+      "title": "Product Developer (生成式 AI 應用開發)",
+      "company": "群暉科技",
+      "min_years": 0,
+      "requirements": [
+        {
+          "skill": "C++",
+          "original_text": "",
+          "category": "language",
+          "required": true,
+          "any_of": "g1"
+        },
+        {
+          "skill": "Golang",
+          "original_text": "",
+          "category": "language",
+          "required": true,
+          "any_of": "g1"
+        },
+        {
+          "skill": "Linux",
+          "original_text": "",
+          "category": "infra",
+          "required": true
+        },
+        {
+          "skill": "NVIDIA GPU",
+          "original_text": "",
+          "category": "infra",
+          "required": true,
+          "any_of": "g2"
+        },
+        {
+          "skill": "OpenVINO",
+          "original_text": "",
+          "category": "infra",
+          "required": true,
+          "any_of": "g2"
+        },
+        {
+          "skill": "Embedding Models",
+          "original_text": "",
+          "category": "ml",
+          "required": true
+        },
+        {
+          "skill": "OCR",
+          "original_text": "",
+          "category": "ml",
+          "required": true
+        },
+        {
+          "skill": "Speech Transcription",
+          "original_text": "",
+          "category": "ml",
+          "required": true
+        },
+        {
+          "skill": "LLM",
+          "original_text": "",
+          "category": "llm",
+          "required": true
+        },
+        {
+          "skill": "RAG",
+          "original_text": "",
+          "category": "llm",
+          "required": true
+        },
+        {
+          "skill": "Vector Database",
+          "original_text": "",
+          "category": "data",
+          "required": true
+        },
+        {
+          "skill": "SQL Database",
+          "original_text": "",
+          "category": "data",
+          "required": true
+        },
+        {
+          "skill": "System Architecture Design",
+          "original_text": "",
+          "category": "other",
+          "required": true
+        },
+        {
+          "skill": "AI Agent",
+          "original_text": "",
+          "category": "llm",
+          "required": true
+        },
+        {
+          "skill": "Model Context Protocol (MCP)",
+          "original_text": "",
+          "category": "llm",
+          "required": true
+        },
+        {
+          "skill": "Coding Agents",
+          "original_text": "",
+          "category": "other",
+          "required": true
+        }
+      ],
+      "responsibilities": []
+    }
+  },
+  {
+    "job_id": "29",
+    "role": "ai-product",
+    "job": {
+      "title": "AI DevOps軟體工程師",
+      "company": "和碩聯合科技",
+      "min_years": 1,
+      "requirements": [
+        {
+          "skill": "Linux",
+          "original_text": "",
+          "category": "infra",
+          "required": true
+        },
+        {
+          "skill": "Networking",
+          "original_text": "",
+          "category": "infra",
+          "required": true
+        },
+        {
+          "skill": "Vibe Coding",
+          "original_text": "",
+          "category": "other",
+          "required": true
+        },
+        {
+          "skill": "AI-Assisted Software Development",
+          "original_text": "",
+          "category": "other",
+          "required": true
+        },
+        {
+          "skill": "Agentic AI",
+          "original_text": "",
+          "category": "llm",
+          "required": true
+        },
+        {
+          "skill": "Python",
+          "original_text": "",
+          "category": "language",
+          "required": false
+        },
+        {
+          "skill": "Cloud-Native Architecture",
+          "original_text": "",
+          "category": "infra",
+          "required": true
+        },
+        {
+          "skill": "Microservices",
+          "original_text": "",
+          "category": "infra",
+          "required": false
+        },
+        {
+          "skill": "Docker",
+          "original_text": "",
+          "category": "infra",
+          "required": false,
+          "any_of": "g2"
+        },
+        {
+          "skill": "Kubernetes",
+          "original_text": "",
+          "category": "infra",
+          "required": false,
+          "any_of": "g2"
+        },
+        {
+          "skill": "CI/CD",
+          "original_text": "",
+          "category": "infra",
+          "required": false
+        },
+        {
+          "skill": "AWS",
+          "original_text": "",
+          "category": "infra",
+          "required": false,
+          "any_of": "g3"
+        },
+        {
+          "skill": "Azure",
+          "original_text": "",
+          "category": "infra",
+          "required": false,
+          "any_of": "g3"
+        }
+      ],
+      "responsibilities": []
+    }
+  },
+  {
+    "job_id": "30",
+    "role": "ai-app",
+    "job": {
+      "title": "LLM應用平台架構師",
+      "company": "台灣大哥大",
+      "min_years": 2,
+      "requirements": [
+        {
+          "skill": "Python",
+          "original_text": "",
+          "category": "language",
+          "required": true
+        },
+        {
+          "skill": "HTML",
+          "original_text": "",
+          "category": "language",
+          "required": true
+        },
+        {
+          "skill": "JavaScript",
+          "original_text": "",
+          "category": "language",
+          "required": true
+        },
+        {
+          "skill": "React.js",
+          "original_text": "",
+          "category": "framework",
+          "required": false
+        },
+        {
+          "skill": "FastAPI",
+          "original_text": "",
+          "category": "framework",
+          "required": true
+        },
+        {
+          "skill": "LangChain",
+          "original_text": "",
+          "category": "framework",
+          "required": true
+        },
+        {
+          "skill": "Deep Learning",
+          "original_text": "",
+          "category": "ml",
+          "required": true
+        },
+        {
+          "skill": "Machine Learning",
+          "original_text": "",
+          "category": "ml",
+          "required": true
+        },
+        {
+          "skill": "Natural Language Processing",
+          "original_text": "",
+          "category": "ml",
+          "required": true
+        },
+        {
+          "skill": "LLM",
+          "original_text": "",
+          "category": "llm",
+          "required": true
+        },
+        {
+          "skill": "Transformer",
+          "original_text": "",
+          "category": "ml",
+          "required": true
+        },
+        {
+          "skill": "Generative AI",
+          "original_text": "",
+          "category": "llm",
+          "required": true
+        },
+        {
+          "skill": "RAG",
+          "original_text": "",
+          "category": "llm",
+          "required": true
+        },
+        {
+          "skill": "Agent Flow Design",
+          "original_text": "",
+          "category": "llm",
+          "required": true
+        },
+        {
+          "skill": "Agentic AI",
+          "original_text": "",
+          "category": "llm",
+          "required": true
+        },
+        {
+          "skill": "SQL",
+          "original_text": "",
+          "category": "data",
+          "required": true
+        },
+        {
+          "skill": "Pandas",
+          "original_text": "",
+          "category": "data",
+          "required": true
+        },
+        {
+          "skill": "NumPy",
+          "original_text": "",
+          "category": "data",
+          "required": true
+        },
+        {
+          "skill": "System Architecture Design",
+          "original_text": "",
+          "category": "other",
+          "required": true
+        },
+        {
+          "skill": "Distributed Systems",
+          "original_text": "",
+          "category": "infra",
+          "required": true
+        },
+        {
+          "skill": "AWS",
+          "original_text": "",
+          "category": "infra",
+          "required": true,
+          "any_of": "g1"
+        },
+        {
+          "skill": "Google Cloud",
+          "original_text": "",
+          "category": "infra",
+          "required": true,
+          "any_of": "g1"
+        },
+        {
+          "skill": "Azure",
+          "original_text": "",
+          "category": "infra",
+          "required": true,
+          "any_of": "g1"
+        },
+        {
+          "skill": "PyTorch",
+          "original_text": "",
+          "category": "ml",
+          "required": false,
+          "any_of": "g2"
+        },
+        {
+          "skill": "TensorFlow",
+          "original_text": "",
+          "category": "ml",
+          "required": false,
+          "any_of": "g2"
+        }
+      ],
+      "responsibilities": []
+    }
   }
 ]
