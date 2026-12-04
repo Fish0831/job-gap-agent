@@ -26,3 +26,5 @@ cache/
 .streamlit/secrets.toml
 # 評估的標準答案（含職缺原文片段、我的技能和評分）
 gold/
+# 小實驗：程式碼在 spike/chrome-button 分支，這裡只剩本機的職缺原文和 token
+spike/
