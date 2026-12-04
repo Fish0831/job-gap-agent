@@ -1,0 +1,12 @@
+{
+  "manifest_version": 3,
+  "name": "job-gap-agent spike",
+  "version": "0.1.0",
+  "description": "小實驗：把目前分頁的職缺頁文字送到本機服務拆解。",
+  "permissions": ["activeTab", "scripting", "storage"],
+  "host_permissions": ["http://127.0.0.1:8765/*"],
+  "action": {
+    "default_title": "加入分析",
+    "default_popup": "popup.html"
+  }
+}
