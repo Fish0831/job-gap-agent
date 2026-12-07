@@ -1,0 +1,18 @@
+{
+  "$schema": "https://json.schemastore.org/claude-code-settings.json",
+  "permissions": {
+    "deny": [
+      "Read(./.env)",
+      "Read(./.env.*)",
+      "Read(./profile.yaml)",
+      "Read(./jobs/**)",
+      "Read(./collected/**)",
+      "Read(./gold/**)",
+      "Read(./cache/**)",
+      "Read(./.jga/**)",
+      "Read(./spike/**)",
+      "Bash(git commit *)",
+      "Bash(git push *)"
+    ]
+  }
+}
