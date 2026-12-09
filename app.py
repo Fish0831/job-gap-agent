@@ -12,7 +12,6 @@
 
 import os
 import threading
-import time
 from datetime import date
 
 os.environ["SAVE_TRAJECTORIES"] = "0"  # 網頁版一律不存軌跡（個資）
@@ -23,10 +22,10 @@ from anthropic import APIError
 
 from job_agent.llm import LLMError, model_for
 from job_agent.market import SkillStat, aggregate, priority, rank_jobs, role_fit, strengths, top_gaps
-from job_agent.pipeline import analyze
-from job_agent.resume import profile_from_text, read_resume_bytes, status_of, to_yaml
+from job_agent.resume import status_of, to_yaml
 from job_agent.roles import ROLE_HINTS, ROLES
 from job_agent.samples import SAMPLES_FILE, load_roles, load_samples
+from job_agent.service import analyze_resume
 
 MAX_RUNS_PER_SESSION = 3
 MIN_ROLE_SAMPLES = 3     # 某個職務類別至少要有幾份樣本，才放進選項／算「最接近的類別」（太少統計沒意義）
@@ -89,26 +88,31 @@ def get_roles():
 # ===== 分析（呼叫 job_agent）=====
 
 def run_analysis(uploaded, samples, role_label: str) -> dict | None:
-    start = time.perf_counter()
+    """流程在 service.analyze_resume；這裡只決定每一步顯示什麼字、進度條，以及公開 demo 的記帳和 log。"""
+    step_text = {
+        "read": "① 讀取履歷",
+        "profile": f"② 整理成技能草稿（Claude {model_for('resume')}，約 15 秒）",
+        "match": f"③ 和 {len(samples)} 份樣本職缺比對（同時進行）",
+    }
+    bar = None
+
+    def on_step(name: str) -> None:
+        nonlocal bar
+        st.write(step_text[name])
+        if name == "match":  # 進度條緊接在第 ③ 行下面出現，和抽出 service 之前一樣
+            bar = st.progress(0.0)
+
     with st.status("分析中…", expanded=True) as status:
-        st.write("① 讀取履歷")
-        text = read_resume_bytes(uploaded.getvalue(), uploaded.name)
-        st.write(f"② 整理成技能草稿（Claude {model_for('resume')}，約 15 秒）")
-        profile, notes, resume_stats = profile_from_text(text)
-        st.write(f"③ 和 {len(samples)} 份樣本職缺比對（同時進行）")
-        bar = st.progress(0.0)
-        runs, match_cost, failed = analyze(
-            profile, samples, on_progress=lambda done, n: bar.progress(done / n, text=f"{done} / {n} 份")
+        result = analyze_resume(
+            uploaded.getvalue(), uploaded.name, samples, on_step=on_step,
+            on_progress=lambda done, n: bar.progress(done / n, text=f"{done} / {n} 份"),
         )
         status.update(label="完成", state="complete", expanded=False)
-    cost = resume_stats["cost_usd"] + match_cost
-    seconds = time.perf_counter() - start
-    add_spent(cost)
+    add_spent(result["cost"])
     # 只寫進伺服器 logs（Manage app 才看得到）：費用、秒數，不含任何履歷內容
-    print(f"[job-gap-agent] analysis done: cost ${cost:.4f}, {seconds:.1f}s, "
-          f"role {role_label}, jobs {len(runs)}, failed {len(failed)}", flush=True)
-    return {"profile": profile, "notes": notes, "runs": runs, "failed": failed, "cost": cost, "seconds": seconds,
-            "role_label": role_label}
+    print(f"[job-gap-agent] analysis done: cost ${result['cost']:.4f}, {result['seconds']:.1f}s, "
+          f"role {role_label}, jobs {len(result['runs'])}, failed {len(result['failed'])}", flush=True)
+    return {**result, "role_label": role_label}
 
 
 # ===== 畫面 =====
