@@ -57,8 +57,11 @@ def build_user(text: str, title: str = "", company: str = "") -> str:
     return f"Job title: {title}\nCompany: {company}\n\nJob posting:\n{text}"
 
 
-def extract_from_text(text: str, title: str = "", company: str = "", client=None) -> tuple[JobRequirements, dict]:
-    """直接收職缺文字（網頁版會用這個）。"""
+def extract_from_text(
+    text: str, title: str = "", company: str = "", client=None, save_trajectory: bool = True
+) -> tuple[JobRequirements, dict]:
+    """直接收職缺文字（網頁版會用這個）。
+    save_trajectory 原樣交給 call_structured：不送給模型 → 不算進快取指紋（cache_path 不用動）。"""
     job, stats = call_structured(
         system=SYSTEM,
         user=build_user(text, title, company),
@@ -66,6 +69,7 @@ def extract_from_text(text: str, title: str = "", company: str = "", client=None
         name="extract",
         model=model_for("extract"),
         client=client,
+        save_trajectory=save_trajectory,
     )
     # 職稱和公司以使用者給的為準，不用模型猜的
     job.title = title or job.title
@@ -95,9 +99,12 @@ def header_years(meta: dict) -> int | None:
     return int(value) if value.isdigit() else None
 
 
-def extract_requirements(path: str | Path, use_cache: bool = True, client=None) -> tuple[JobRequirements, dict]:
+def extract_requirements(
+    path: str | Path, use_cache: bool = True, client=None, save_trajectory: bool = True
+) -> tuple[JobRequirements, dict]:
     """讀職缺檔 → 拆解。同一份職缺拆過就直接讀快取，不再花錢、結果也固定。
-    開頭有 `years:` 就用它當最低年資（像 role: 一樣不送給模型 → 不算進指紋、不重拆）。"""
+    開頭有 `years:` 就用它當最低年資（像 role: 一樣不送給模型 → 不算進指紋、不重拆）。
+    save_trajectory=False：不存執行軌跡（收藏的職缺用，見 service.import_job）；預設存，市場樣本照舊。"""
     model = model_for("extract")
     cache = cache_path(path, model)
     meta, body = read_job(path)
@@ -105,7 +112,7 @@ def extract_requirements(path: str | Path, use_cache: bool = True, client=None) 
         job = JobRequirements.model_validate_json(cache.read_text(encoding="utf-8"))
         stats = {"model": model, "input_tokens": 0, "output_tokens": 0, "cost_usd": 0.0, "seconds": 0.0, "cached": True}
     else:
-        job, stats = extract_from_text(body, meta.get("title", ""), meta.get("company", ""), client)
+        job, stats = extract_from_text(body, meta.get("title", ""), meta.get("company", ""), client, save_trajectory)
         CACHE_DIR.mkdir(exist_ok=True)
         cache.write_text(job.model_dump_json(indent=2), encoding="utf-8")
         stats = {**stats, "cached": False}

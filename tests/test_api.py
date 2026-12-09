@@ -266,3 +266,24 @@ def test_job_agent_does_not_import_api_or_fastapi():
             else:
                 continue
             assert not {name.split(".")[0] for name in names} & forbidden, f"{path} imports {names}"
+
+
+# ----- 不是職缺頁 -----
+
+def test_site_root_422_without_calling_claude(http, claude):
+    r = post_job(http, url="https://www.104.com.tw/?jobsource=index_s")
+    assert r.status_code == 422
+    assert "home page" in r.json()["detail"]
+    assert claude.calls == 0
+    assert http.get("/v1/jobs", headers=OK).json() == []
+    assert TEXT.strip() not in r.text
+
+
+def test_no_requirements_422_and_nothing_saved(http, claude, fake):
+    claude.response = fake({**EXTRACTED, "requirements": []}).response
+    r = post_job(http)
+    assert r.status_code == 422
+    assert "no job requirements" in r.json()["detail"]
+    assert claude.calls == 1
+    assert http.get("/v1/jobs", headers=OK).json() == []
+    assert TEXT.strip() not in r.text

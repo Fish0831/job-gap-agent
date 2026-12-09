@@ -201,7 +201,7 @@ def test_same_new_url_at_once_saves_one_file(in_tmp, monkeypatch):
 
     monkeypatch.setattr(collected, "find_by_url", slow_find)
     monkeypatch.setattr(service, "extract_requirements",
-                        lambda path, client=None: (JOB, {"cost_usd": 0.0, "cached": True}))
+                        lambda path, client=None, **kwargs: (JOB, {"cost_usd": 0.0, "cached": True}))
     start = threading.Barrier(2)
     results, errors = [], []
 
@@ -222,3 +222,101 @@ def test_same_new_url_at_once_saves_one_file(in_tmp, monkeypatch):
     assert [job_id for job_id, _ in collected.list_all()] == ["c001"]
     assert sorted(r.already_collected for r in results) == [False, True]
     assert {r.job_id for r in results} == {"c001"}
+
+
+# ===== import_job：不是職缺頁 =====
+
+HOME = "https://www.104.com.tw/?jobsource=index_s"
+EMPTY = {**EXTRACTED, "requirements": []}   # 拆出 0 個技能
+
+
+def leftover_files(root):
+    """collected/、cache/ 裡剩下的檔案（不存在的資料夾當成空的）。"""
+    return [p for d in ("collected", "cache") if (root / d).is_dir() for p in (root / d).iterdir()]
+
+
+def test_import_site_root_rejected_before_saving(fake, in_tmp):
+    client = fake(EXTRACTED)
+    with pytest.raises(service.NotJobPage) as info:
+        service.import_job(HOME, "104人力銀行", PAGE, client=client)
+
+    assert info.value.reason == "site_root"
+    assert client.calls == 0                            # 沒花錢
+    assert not (in_tmp / "collected").exists()          # 沒存檔
+
+
+def test_import_no_requirements_removes_file_and_cache(fake, in_tmp):
+    client = fake(EMPTY)
+    with pytest.raises(service.NotJobPage) as info:
+        service.import_job(URL, "t", PAGE, client=client)
+
+    assert info.value.reason == "no_requirements"
+    assert client.calls == 1
+    assert collected.list_all() == []
+    assert leftover_files(in_tmp) == []                 # 收藏檔和快取都刪了
+
+
+def test_import_no_requirements_again_extracts_again_and_leaves_nothing(fake, in_tmp):
+    with pytest.raises(service.NotJobPage):
+        service.import_job(URL, "t", PAGE, client=fake(EMPTY))
+
+    client = fake(EMPTY)
+    with pytest.raises(service.NotJobPage) as info:     # 同一頁再按一次
+        service.import_job(URL, "t", PAGE, client=client)
+
+    assert info.value.reason == "no_requirements"
+    assert client.calls == 1                            # 快取已刪 → 再拆一次（接受的代價）
+    assert leftover_files(in_tmp) == []
+
+
+def test_import_no_requirements_on_already_collected_removes_it(fake, in_tmp):
+    """以前收過的（例如上次拆失敗留下的檔案）這次拆出 0 個技能 → 一樣刪掉。"""
+    with pytest.raises(LLMError):
+        service.import_job(URL, "t", PAGE, client=fake(EXTRACTED, stop_reason="max_tokens"))
+    assert [job_id for job_id, _ in collected.list_all()] == ["c001"]
+
+    with pytest.raises(service.NotJobPage):
+        service.import_job(URL, "t", PAGE, client=fake(EMPTY))
+    assert leftover_files(in_tmp) == []
+
+
+def test_import_after_not_job_page_works_normally(fake, in_tmp):
+    with pytest.raises(service.NotJobPage):
+        service.import_job(URL, "t", PAGE, client=fake(EMPTY))
+
+    client = fake(EXTRACTED)
+    result = service.import_job("https://www.104.com.tw/job/9xyz2", "t", PAGE, client=client)
+
+    assert client.calls == 1
+    assert result.job_id == "c001"                      # 刪掉的那份不佔編號
+    assert result.required == ["Python"]
+    assert [job_id for job_id, _ in collected.list_all()] == ["c001"]
+
+
+def test_not_job_page_message_is_only_reason():
+    assert str(service.NotJobPage("site_root")) == "site_root"
+    with pytest.raises(ValueError):
+        service.NotJobPage("其他原因")
+
+
+# ===== import_job：不存執行軌跡 =====
+
+def no_trajectories(root):
+    """trajectories/ 不存在或是空的。conftest 已清掉 SAVE_TRAJECTORIES（預設＝存）→ 沒存一定是參數的作用。"""
+    d = root / "trajectories"
+    return not d.exists() or list(d.iterdir()) == []
+
+
+def test_import_saves_no_trajectory(fake, in_tmp):
+    client = fake(EXTRACTED)
+    service.import_job(URL, "t", PAGE, client=client)
+    assert client.calls == 1                            # 真的呼叫了模型（不是讀快取才沒存）
+    assert no_trajectories(in_tmp)
+
+
+def test_import_not_job_page_saves_no_trajectory(fake, in_tmp):
+    client = fake(EMPTY)
+    with pytest.raises(service.NotJobPage):
+        service.import_job(URL, "t", PAGE, client=client)
+    assert client.calls == 1
+    assert no_trajectories(in_tmp)

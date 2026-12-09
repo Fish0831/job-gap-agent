@@ -17,7 +17,7 @@ from typing import Callable
 
 from job_agent import collected
 from job_agent.dto import ImportResult
-from job_agent.extract import extract_requirements
+from job_agent.extract import cache_path, extract_requirements
 from job_agent.pagetext import clean_page_text
 from job_agent.pipeline import analyze
 from job_agent.resume import profile_from_text, read_resume_bytes
@@ -30,6 +30,24 @@ STEPS = ("read", "profile", "match")  # on_step 會依序收到的代號
 # 拆解（12–15 秒）不放進鎖裡，不然收不同職缺也要排隊。
 # 只擋同一個程式裡的執行緒：本機服務只會開一個（python -m api），不需要跨程式的檔案鎖。
 _collect_lock = threading.Lock()
+
+
+class NotJobPage(Exception):
+    """這一頁不是職缺頁，沒有留下任何檔案。
+
+    reason 只會是兩個固定代號之一（入口依代號決定怎麼告訴使用者）：
+    - "site_root"：網址是網站首頁，存檔和拆解之前就擋掉（沒花錢）
+    - "no_requirements"：拆出 0 個技能，收藏檔和快取都已刪掉
+    訊息只放代號、不放任何頁面文字：例外訊息可能被記進 log 或轉成回應。
+    """
+
+    REASONS = ("site_root", "no_requirements")
+
+    def __init__(self, reason: str):
+        if reason not in self.REASONS:
+            raise ValueError(f"unknown reason: {reason!r}")
+        super().__init__(reason)
+        self.reason = reason
 
 
 def analyze_resume(
@@ -80,15 +98,35 @@ def import_job(url: str, page_title: str, text: str, client=None) -> ImportResul
     - already_collected：這個網址以前收過（沒有存新檔）
     - cached：這次的拆解讀快取（沒花錢），直接用 extract_requirements 的 stats["cached"]
     上次拆失敗後重按 → already_collected=True、cached=False、cost_usd > 0。
+
+    不是職缺頁 → raise NotJobPage，不留下任何檔案（非職缺頁的文字可能帶到瀏覽紀錄，屬於資料最小化）：
+    - 網址是網站首頁（collected.is_site_root）→ 一開始就拒絕：不存檔、不呼叫 Claude，能不花錢就不花錢。
+    - 拆出 0 個技能 → 刪掉收藏檔和它的快取再拒絕。新存的和以前收過的一樣處理：0 個技能的收藏檔對分析沒用。
+      代價：同一頁再按一次會再拆一次（快取已刪）；換來的是本機不留非職缺頁的文字。
+
+    拆解不存執行軌跡（save_trajectory=False，做法和 resume.py 一樣）：原文已經存在 collected/，
+    軌跡會在 trajectories/ 多留一份（頁面還可能帶到瀏覽紀錄）；非職缺頁的檔案刪了，軌跡更不該留下。
     """
     start = time.perf_counter()
+    if collected.is_site_root(url):  # 只看網址，不用進鎖
+        raise NotJobPage("site_root")
+
     with _collect_lock:
         job_id = collected.find_by_url(url)
         already_collected = job_id is not None
         if not already_collected:
             job_id = collected.save(url, page_title, clean_page_text(text))
 
-    job, stats = extract_requirements(collected.job_path(job_id), client=client)
+    job, stats = extract_requirements(collected.job_path(job_id), client=client, save_trajectory=False)
+    if len(job.requirements) == 0:
+        # 進鎖：和「查有沒有收過＋存檔」互斥，刪到一半不會有人查到這份檔案又存一份。
+        with _collect_lock:
+            path = collected.job_path(job_id)
+            # 快取指紋要讀收藏檔才算得出來 → 一定要在刪收藏檔之前算
+            cache_path(path, stats["model"]).unlink(missing_ok=True)
+            collected.remove(job_id)
+        raise NotJobPage("no_requirements")
+
     meta, body = collected.load(job_id)  # 字數、網址都以檔案為準：收過的網址回傳的是第一次存的那份
 
     return ImportResult(

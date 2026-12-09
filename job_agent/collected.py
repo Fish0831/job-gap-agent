@@ -37,6 +37,18 @@ def clean_url(url: str) -> str:
     return urlunsplit((parts.scheme, parts.netloc.lower(), parts.path.rstrip("/"), urlencode(query), ""))
 
 
+def is_site_root(url: str) -> bool:
+    """是不是網站首頁（路徑和 query 都是空的）→ 一定不是單一職缺，存檔和拆解之前就擋掉（不花錢）。
+
+    先經過 clean_url：結尾 /、#片段、追蹤參數（?jobsource=、utm_*）、大寫主機都已經處理掉，
+    所以 `https://www.104.com.tw/?jobsource=index_s` 也算首頁。
+    query 不是空的（例如 `/?currentJobId=123`）不算：有些網站用參數指定職缺，交給「拆出 0 個技能」那道防線。
+    不寫死 104：任何網站的首頁都不會是單一職缺。
+    """
+    parts = urlsplit(clean_url(url))
+    return parts.path == "" and parts.query == ""
+
+
 def _one_line(value: str) -> str:
     """檔頭一行一個欄位：值裡的換行換成空白，不然換行後面的字會被當成新欄位（甚至是 `---`）寫壞檔頭。"""
     return re.sub(r"[\r\n]+", " ", value).strip()
@@ -125,6 +137,12 @@ def job_path(job_id: str) -> Path:
     if not _ID.fullmatch(job_id):
         raise ValueError(f"收藏編號格式不對（要是 c 加至少 3 位數字，例如 c001）：{job_id!r}")
     return _path(job_id)
+
+
+def remove(job_id: str) -> None:
+    """刪掉一份收藏檔（例如判定不是職缺頁：那種頁面的文字可能帶到瀏覽紀錄，不該留在本機）。
+    編號檢查在 job_path（擋 "../x"）；檔案不存在不報錯：要的結果是「這份不在了」，本來就不在也一樣。"""
+    job_path(job_id).unlink(missing_ok=True)
 
 
 def load(job_id: str) -> tuple[dict, str]:

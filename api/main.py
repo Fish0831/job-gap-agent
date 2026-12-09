@@ -24,6 +24,12 @@ MAX_CHARS = 60_000     # 職缺頁通常 5,000–10,000 字；太長就是讀錯
 PROFILE_FILE = Path("profile.yaml")
 DOCS_ENV = "JGA_DOCS"  # 設成 1 才打開 /docs、/redoc、/openapi.json
 
+# 不是職缺頁時的回應：固定的句子，不帶任何頁面文字；告訴使用者下一步怎麼做。
+NOT_JOB_PAGE_DETAIL = {
+    "site_root": "this looks like a site's home page, not a job posting; open a job page and press again",
+    "no_requirements": "no job requirements found on this page; is it a job posting? nothing was saved",
+}
+
 log = logging.getLogger(__name__)
 
 router = APIRouter()
@@ -66,6 +72,10 @@ def import_job(job_in: ImportJobIn, client=Depends(get_client)) -> ImportResult:
         raise HTTPException(413, f"page text is too long ({len(text)} chars, limit {MAX_CHARS})")
     try:
         return service.import_job(job_in.url, job_in.title, text, client=client)
+    except service.NotJobPage as e:
+        # 422 和「字數太少」同一類：請求格式沒錯，但內容不是能處理的職缺頁。log 只記網址和代號，不記頁面文字。
+        log.info("not a job page %s: %s", job_in.url, e.reason)
+        raise HTTPException(422, NOT_JOB_PAGE_DETAIL[e.reason])
     except (LLMError, APIError, ValidationError) as e:
         # ValidationError 在這裡只會來自 service（模型回的 JSON 不合格式）：請求本身的格式錯誤
         # FastAPI 在進來之前就擋下了（RequestValidationError → 422），不會走到這裡。

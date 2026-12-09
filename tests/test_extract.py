@@ -154,3 +154,16 @@ def test_header_years_overrides_without_reextract(tmp_path, monkeypatch, fake):
     f.write_text("title: x\nyears: 2\n---\n熟悉 Python\n", encoding="utf-8")
     job, stats = extract.extract_requirements(f, client=client)
     assert job.min_years == 2 and stats["cached"] and client.calls == 1
+
+def test_extract_save_trajectory_flag(tmp_path, monkeypatch, fake):
+    """conftest 已清掉 SAVE_TRAJECTORIES（預設＝存）→ 沒存一定是參數的作用。"""
+    monkeypatch.chdir(tmp_path)
+    f = tmp_path / "c001.txt"
+    f.write_text("title: AI Engineer\ncompany: ACME\n---\n熟悉 Python\n", encoding="utf-8")
+    trajectories = tmp_path / "trajectories"
+
+    extract_requirements(f, use_cache=False, client=fake(GOOD), save_trajectory=False)
+    assert not trajectories.exists() or list(trajectories.iterdir()) == []
+
+    extract_requirements(f, use_cache=False, client=fake(GOOD))   # 不帶參數 → 照舊存一份
+    assert len(list(trajectories.iterdir())) == 1

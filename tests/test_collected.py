@@ -145,3 +145,32 @@ def test_list_all_sorted():
     assert [(i, m["url"]) for i, m in list_all()] == [
         ("c001", "https://x/c001"), ("c002", "https://x/c002"), ("c010", "https://x/c010")]
     assert save("https://x/new", "t", "x") == "c011"   # 最大號 + 1，不補空號
+
+
+# ----- 首頁判斷、刪除 -----
+
+@pytest.mark.parametrize("url, expected", [
+    ("https://www.104.com.tw/", True),
+    ("https://www.104.com.tw", True),
+    ("HTTPS://WWW.104.COM.TW/", True),
+    ("https://www.104.com.tw/?jobsource=index_s", True),            # 只有追蹤參數 → 還是首頁
+    ("https://www.104.com.tw/?utm_source=x#top", True),
+    ("https://www.104.com.tw/job/8abc1", False),
+    ("https://www.104.com.tw/job/8abc1?jobsource=index_s", False),
+    ("https://example.com/?currentJobId=123", False),              # 用參數指定職缺 → 交給拆解判斷
+    ("https://example.com/careers", False),
+])
+def test_is_site_root(url, expected):
+    assert collected.is_site_root(url) is expected
+
+
+def test_remove():
+    job_id = save(URL_104, "t", "x")
+    collected.remove(job_id)
+    assert list_all() == []
+    collected.remove(job_id)   # 已經不在了也不報錯
+
+
+def test_remove_rejects_bad_id():
+    with pytest.raises(ValueError):
+        collected.remove("../x")
