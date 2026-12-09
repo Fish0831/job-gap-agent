@@ -7,10 +7,14 @@
 比對那一步用真的 pipeline.analyze＋FakeClient，才能和直接呼叫 analyze 的結果比較。
 """
 
+import threading
+import time
+
 import pytest
 
-from job_agent import pipeline, service
+from job_agent import collected, pipeline, service
 from job_agent.llm import LLMError
+from job_agent.pagetext import clean_page_text
 from job_agent.pipeline import analyze
 from job_agent.resume import MIN_CHARS
 from job_agent.schemas import JobRequirements, Profile
@@ -107,3 +111,114 @@ def test_unsupported_file_raises_before_calling_claude(fake, fake_profile, event
 
     assert events == ["read"]          # 讀檔就失敗 → 後面兩步都沒開始
     assert client.calls == 0           # 沒有呼叫 Claude，不花錢
+
+
+# ===== import_job：收職缺（存檔＋拆解）=====
+
+EXTRACTED = {"title": "AI Engineer", "company": "ACME", "min_years": None, "responsibilities": [], "requirements": [
+    {"skill": "Python", "original_text": "熟悉 Python", "category": "language", "required": True, "any_of": None},
+    {"skill": "Docker", "original_text": "Docker 加分", "category": "infra", "required": False, "any_of": None},
+]}
+URL = "https://www.104.com.tw/job/8abc1?jobsource=index_s"
+REPEATED = "條件要求\n熟悉 Python\nDocker 加分"           # 104 會把這段渲染兩次（3 行以上才算重複段落）
+PAGE = f"AI 工程師\n{REPEATED}\n\n公司介紹\n{REPEATED}\n"
+
+
+@pytest.fixture
+def in_tmp(tmp_path, monkeypatch):
+    """collected/、cache/、trajectories/ 都是相對路徑 → 換到空的 tmp_path，不會碰到真的收藏和快取。"""
+    monkeypatch.chdir(tmp_path)
+    return tmp_path
+
+
+def test_import_new_url_saves_and_extracts(fake, in_tmp):
+    client = fake(EXTRACTED)
+    result = service.import_job(URL, "AI 工程師｜ACME - 104人力銀行", PAGE, client=client)
+
+    assert client.calls == 1
+    assert result.job_id == "c001"
+    assert result.already_collected is False and result.cached is False
+    assert (result.title, result.company, result.url) == ("AI Engineer", "ACME", URL)
+    assert result.required == ["Python"] and result.preferred == ["Docker"] and result.n_requirements == 2
+    assert result.cost_usd > 0 and result.seconds >= 0
+    meta, _ = collected.load("c001")
+    assert meta["page_title"] == "AI 工程師｜ACME - 104人力銀行"
+
+
+def test_import_saves_cleaned_text(fake, in_tmp):
+    result = service.import_job(URL, "t", PAGE, client=fake(EXTRACTED))
+
+    _, body = collected.load(result.job_id)
+    assert body == clean_page_text(PAGE).strip()
+    assert body.count("條件要求") == 1                  # 重複的那段沒有存進去
+    assert result.text_chars == len(body) < len(PAGE)   # 字數是整理後的
+
+
+def test_import_same_url_uses_saved_file_and_cache(fake, in_tmp):
+    first = service.import_job(URL, "t", PAGE, client=fake(EXTRACTED))
+    client = fake(EXTRACTED)
+    # 同一份職缺、不同的追蹤參數；頁面文字不同也不會另存
+    second = service.import_job("https://www.104.com.tw/job/8abc1?jobsource=hotjob_chr", "t2",
+                                PAGE + "\n最近更新", client=client)
+
+    assert client.calls == 0                            # 讀快取，沒有呼叫 Claude
+    assert second.already_collected is True and second.cached is True and second.cost_usd == 0
+    assert second.job_id == first.job_id == "c001"
+    assert second.url == URL                            # 回傳第一次存的網址
+    volatile = {"already_collected", "cached", "cost_usd", "seconds"}
+    assert second.model_dump(exclude=volatile) == first.model_dump(exclude=volatile)
+    assert [job_id for job_id, _ in collected.list_all()] == ["c001"]
+
+
+def test_import_failure_keeps_file_and_retry_extracts(fake, in_tmp):
+    with pytest.raises(LLMError):
+        service.import_job(URL, "t", PAGE, client=fake(EXTRACTED, stop_reason="max_tokens"))
+    assert [job_id for job_id, _ in collected.list_all()] == ["c001"]   # 拆失敗，檔案還在
+
+    client = fake(EXTRACTED)
+    result = service.import_job(URL, "t", PAGE, client=client)          # 再按一次
+
+    assert client.calls == 1                            # 上次沒有留下快取 → 這次重新拆
+    # 收過（already_collected）但這次有花錢（cached=False）：兩個旗標分開的原因
+    assert result.job_id == "c001" and result.already_collected is True
+    assert result.cached is False and result.cost_usd > 0
+    assert result.required == ["Python"]
+    assert [job_id for job_id, _ in collected.list_all()] == ["c001"]   # 沒有多存一份
+
+
+def test_same_new_url_at_once_saves_one_file(in_tmp, monkeypatch):
+    """同一個新網址連按兩次（兩個請求在 thread pool 同時跑）→ 只存一份。
+
+    把 find_by_url 放慢：沒有鎖的話，兩個執行緒都會在對方存檔前查到「沒收過」→ 各存一份。
+    拆解換成假的（直接回 JOB）：這個測試只管存檔；兩個執行緒同時寫同一個快取檔不是這裡要測的。
+    """
+    real_find = collected.find_by_url
+
+    def slow_find(url):
+        found = real_find(url)
+        time.sleep(0.2)
+        return found
+
+    monkeypatch.setattr(collected, "find_by_url", slow_find)
+    monkeypatch.setattr(service, "extract_requirements",
+                        lambda path, client=None: (JOB, {"cost_usd": 0.0, "cached": True}))
+    start = threading.Barrier(2)
+    results, errors = [], []
+
+    def press():
+        start.wait()   # 兩個執行緒同時出發
+        try:
+            results.append(service.import_job(URL, "t", PAGE))
+        except Exception as e:  # 執行緒裡的例外不會自己讓測試失敗 → 收起來檢查
+            errors.append(e)
+
+    threads = [threading.Thread(target=press) for _ in range(2)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=10)
+
+    assert errors == []
+    assert [job_id for job_id, _ in collected.list_all()] == ["c001"]
+    assert sorted(r.already_collected for r in results) == [False, True]
+    assert {r.job_id for r in results} == {"c001"}

@@ -119,8 +119,14 @@ def find_by_url(url: str) -> str | None:
     return None
 
 
-def load(job_id: str) -> tuple[dict, str]:
-    """讀一份收藏：(檔頭欄位, 原文)。編號格式不對就拒絕 → 擋住 "../x" 這種讀到 collected/ 外面的檔案。"""
+def job_path(job_id: str) -> Path:
+    """一份收藏的檔案路徑（給 extract_requirements 這種吃路徑的函式）。
+    編號格式不對就拒絕 → 擋住 "../x" 這種指到 collected/ 外面的路徑。檔案存不存在不檢查（交給讀檔的人）。"""
     if not _ID.fullmatch(job_id):
         raise ValueError(f"收藏編號格式不對（要是 c 加至少 3 位數字，例如 c001）：{job_id!r}")
-    return read_job(_path(job_id))
+    return _path(job_id)
+
+
+def load(job_id: str) -> tuple[dict, str]:
+    """讀一份收藏：(檔頭欄位, 原文)。編號檢查在 job_path（和對外給路徑共用同一個檢查）。"""
+    return read_job(job_path(job_id))

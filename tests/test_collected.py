@@ -3,7 +3,7 @@ from datetime import date
 import pytest
 
 import job_agent.collected as collected
-from job_agent.collected import clean_url, find_by_url, list_all, load, save
+from job_agent.collected import clean_url, find_by_url, job_path, list_all, load, save
 from job_agent.extract import read_job
 
 URL_104 = "https://www.104.com.tw/job/8abc1?jobsource=index_s"
@@ -85,10 +85,26 @@ def test_find_by_url_empty_folder():
     assert list_all() == []
 
 
-@pytest.mark.parametrize("bad", ["../x", "c01", "c", "C001", "c001.txt", "../c001", "c00１", "c1000/../x"])
+BAD_IDS = ["../x", "c01", "c", "C001", "c001.txt", "../c001", "c00１", "c1000/../x"]
+
+
+@pytest.mark.parametrize("bad", BAD_IDS)
 def test_load_rejects_bad_id(bad):
     with pytest.raises(ValueError):
         load(bad)
+
+
+@pytest.mark.parametrize("bad", BAD_IDS)
+def test_job_path_rejects_bad_id(bad):
+    with pytest.raises(ValueError):
+        job_path(bad)
+
+
+def test_job_path_points_to_saved_file():
+    job_id = save(URL_104, "t", "熟悉 Python")
+    assert job_path(job_id) == collected.COLLECTED_DIR / "c001.txt"
+    assert read_job(job_path(job_id)) == load(job_id)
+    assert job_path("c1000") == collected.COLLECTED_DIR / "c1000.txt"   # 只檢查格式，不檢查檔案存不存在
 
 
 def write_raw(job_id, content):

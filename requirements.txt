@@ -6,3 +6,5 @@ pyyaml
 pypdf
 python-docx
 streamlit>=1.67
+fastapi
+uvicorn

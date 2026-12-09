@@ -1,4 +1,6 @@
-"""一次完整的履歷分析：履歷檔案 → 技能草稿 → 和多份職缺平行比對。
+"""入口共用的流程：
+- analyze_resume：一次完整的履歷分析（履歷檔案 → 技能草稿 → 和多份職缺平行比對）
+- import_job：收一份職缺（Chrome 按鈕 → 存進 collected/ → 拆解）
 
 為什麼抽成獨立的檔案：公開網頁 demo（app.py）和之後的本機 API（api/）要跑同一份流程
 （docs/design-local-agent.md L1：一個引擎、兩個入口）。流程放這裡，兩個入口只負責各自的「外殼」：
@@ -9,14 +11,25 @@
 怎麼把錯誤告訴使用者（網頁的紅字、API 的錯誤碼）是入口的事。
 """
 
+import threading
 import time
 from typing import Callable
 
+from job_agent import collected
+from job_agent.dto import ImportResult
+from job_agent.extract import extract_requirements
+from job_agent.pagetext import clean_page_text
 from job_agent.pipeline import analyze
 from job_agent.resume import profile_from_text, read_resume_bytes
 from job_agent.schemas import JobRequirements
 
 STEPS = ("read", "profile", "match")  # on_step 會依序收到的代號
+
+# 「查有沒有收過＋存檔」要一次做完：API 的 handler 在 thread pool 跑，同一個新網址連按兩次時，
+# 兩個請求可能都查到「沒收過」→ 各存一份。只鎖這兩步（讀檔頭、寫一個小檔，毫秒級）；
+# 拆解（12–15 秒）不放進鎖裡，不然收不同職缺也要排隊。
+# 只擋同一個程式裡的執行緒：本機服務只會開一個（python -m api），不需要跨程式的檔案鎖。
+_collect_lock = threading.Lock()
 
 
 def analyze_resume(
@@ -51,3 +64,44 @@ def analyze_resume(
         "cost": resume_stats["cost_usd"] + match_cost,
         "seconds": time.perf_counter() - start,
     }
+
+
+def import_job(url: str, page_title: str, text: str, client=None) -> ImportResult:
+    """收一份職缺：存進 collected/ → 拆解（還不比對）。流程見 docs/design-local-agent.md 3.2。
+
+    - 這個網址收過（collected.find_by_url，忽略 ?jobsource= 這類追蹤參數）→ 不存新檔，
+      直接拆那份舊檔：拆過就讀快取、不花錢。這次送來的頁面文字不用（不覆蓋第一次存的原文）。
+    - 沒收過 → 先整理頁面文字（刪重複段落）再存檔 → 拆解。存的是整理後的文字：
+      快取指紋算的是檔案內容，存原文的話每次拆都要重新整理，還可能因為整理規則改了而對不上快取。
+    - 拆解失敗（LLMError、APIError）原樣往外丟，已存的檔案留著：使用者再按一次 →
+      find_by_url 找到舊檔、沒有快取 → 重新拆，不會多存一份（「失敗可以重按」）。
+
+    兩個旗標分開，因為「收過」不等於「沒花錢」：
+    - already_collected：這個網址以前收過（沒有存新檔）
+    - cached：這次的拆解讀快取（沒花錢），直接用 extract_requirements 的 stats["cached"]
+    上次拆失敗後重按 → already_collected=True、cached=False、cost_usd > 0。
+    """
+    start = time.perf_counter()
+    with _collect_lock:
+        job_id = collected.find_by_url(url)
+        already_collected = job_id is not None
+        if not already_collected:
+            job_id = collected.save(url, page_title, clean_page_text(text))
+
+    job, stats = extract_requirements(collected.job_path(job_id), client=client)
+    meta, body = collected.load(job_id)  # 字數、網址都以檔案為準：收過的網址回傳的是第一次存的那份
+
+    return ImportResult(
+        job_id=job_id,
+        title=job.title,
+        company=job.company,
+        url=meta.get("url", ""),
+        already_collected=already_collected,
+        cached=stats["cached"],
+        text_chars=len(body),
+        n_requirements=len(job.requirements),
+        required=[r.skill for r in job.requirements if r.required],
+        preferred=[r.skill for r in job.requirements if not r.required],
+        cost_usd=stats["cost_usd"],
+        seconds=round(time.perf_counter() - start, 2),
+    )

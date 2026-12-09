@@ -1,0 +1,119 @@
+"""本機服務（FastAPI）：Chrome 按鈕 → 這裡 → job_agent.service。
+
+這裡只是外殼（docs/design-local-agent.md L1：一個引擎、兩個入口）：
+檢查請求（token、來源、長度）、把錯誤轉成狀態碼；收職缺的流程在 service.import_job。
+依賴方向只有 api → job_agent，job_agent/ 不 import 這裡的任何東西。
+"""
+
+import logging
+import os
+from pathlib import Path
+
+from anthropic import APIError
+from fastapi import APIRouter, Depends, FastAPI, HTTPException
+from fastapi.middleware.cors import CORSMiddleware
+from pydantic import BaseModel, Field, ValidationError
+
+from api.security import check_request
+from job_agent import collected, service
+from job_agent.dto import ImportResult
+from job_agent.llm import LLMError
+
+MIN_CHARS = 200        # 比這短：大概是讀到空白頁或錯誤頁，不是職缺頁
+MAX_CHARS = 60_000     # 職缺頁通常 5,000–10,000 字；太長就是讀錯頁面，也避免一次送太多 token
+PROFILE_FILE = Path("profile.yaml")
+DOCS_ENV = "JGA_DOCS"  # 設成 1 才打開 /docs、/redoc、/openapi.json
+
+log = logging.getLogger(__name__)
+
+router = APIRouter()
+
+
+def get_client():
+    """Claude client。預設 None → llm.py 建立真的；測試用 app.dependency_overrides 換成 FakeClient。"""
+    return None
+
+
+class ImportJobIn(BaseModel):
+    # 只收 http(s)：擴充功能送的是分頁網址。擋掉空字串（所有空網址會被當成同一份職缺）、
+    # chrome://、file://、javascript: 這種不是職缺頁的東西。開頭不分大小寫（網址的 scheme 本來就不分）。
+    url: str = Field(max_length=2000, pattern=r"^(?i:https?)://")
+    title: str = Field(default="", max_length=500)   # 分頁標題：存進檔頭參考，不送給模型
+    text: str                                         # document.body.innerText
+
+
+class JobListItem(BaseModel):
+    job_id: str
+    url: str
+    page_title: str
+    collected: str
+
+
+@router.get("/healthz")
+def healthz() -> dict:
+    """服務活著嗎；有沒有 profile.yaml（W2 比對要用，沒有的話擴充功能可以先提醒）。"""
+    return {"ok": True, "profile": PROFILE_FILE.exists()}
+
+
+# 用 def 不用 async def：FastAPI 把它放到 thread pool 跑 → 拆解的 12–15 秒不會卡住其他請求；
+# 小視窗被關掉（連線斷了）也會跑完並存檔（design-local-agent.md 3.2）。
+@router.post("/v1/jobs/import")
+def import_job(job_in: ImportJobIn, client=Depends(get_client)) -> ImportResult:
+    text = job_in.text.strip()
+    if len(text) < MIN_CHARS:
+        raise HTTPException(422, f"page text is too short ({len(text)} chars): is this a job page?")
+    if len(text) > MAX_CHARS:
+        raise HTTPException(413, f"page text is too long ({len(text)} chars, limit {MAX_CHARS})")
+    try:
+        return service.import_job(job_in.url, job_in.title, text, client=client)
+    except (LLMError, APIError, ValidationError) as e:
+        # ValidationError 在這裡只會來自 service（模型回的 JSON 不合格式）：請求本身的格式錯誤
+        # FastAPI 在進來之前就擋下了（RequestValidationError → 422），不會走到這裡。
+        # 回應只給錯誤種類，不放例外訊息：訊息是給開發者看的（ValidationError 的訊息還會引用模型回答的片段），
+        # 回應不該帶任何可能來自職缺原文的內容。詳細原因記在本機服務的 log（終端機）。
+        log.warning("extract failed for %s: %s: %s", job_in.url, type(e).__name__, e)
+        raise HTTPException(
+            502, f"extract failed ({type(e).__name__}); the page is saved, press the button again to retry"
+        )
+
+
+@router.get("/v1/jobs")
+def list_jobs() -> list[JobListItem]:
+    """收藏清單（檔頭欄位，不含原文）。讀不了的檔案由 collected.list_all 跳過。"""
+    return [
+        JobListItem(
+            job_id=job_id,
+            url=meta.get("url", ""),
+            page_title=meta.get("page_title", ""),
+            collected=meta.get("collected", ""),
+        )
+        for job_id, meta in collected.list_all()
+    ]
+
+
+def create_app() -> FastAPI:
+    """建立 app。做成函式：文件頁開不開要在建立 app 時決定，測試才能用不同的環境變數各建一個。
+
+    文件頁（/docs、/redoc、/openapi.json）預設關掉：FastAPI 的文件頁不經過 check_request，
+    開著等於有一個不用 token 就能看到的端點清單；開發時設 JGA_DOCS=1 再打開。
+    """
+    docs = os.getenv(DOCS_ENV) == "1"
+    app = FastAPI(
+        title="job-gap-agent local API",
+        # 全部端點都掛 check_request（token＋來源）：掛在 app 上，之後新增端點不會忘記加。
+        dependencies=[Depends(check_request)],
+        docs_url="/docs" if docs else None,
+        redoc_url="/redoc" if docs else None,
+        openapi_url="/openapi.json" if docs else None,
+    )
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origin_regex=r"^chrome-extension://[a-p]{32}$",  # 擴充功能的 id 是 32 個 a–p 字母
+        allow_methods=["GET", "POST"],
+        allow_headers=["Content-Type", "X-Token"],
+    )
+    app.include_router(router)
+    return app
+
+
+app = create_app()
