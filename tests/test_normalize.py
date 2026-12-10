@@ -1,6 +1,6 @@
 import pytest
 
-from job_agent.normalize import SYNONYMS_FILE, canonical, drop_soft, key, load_synonyms, unify
+from job_agent.normalize import SYNONYMS_FILE, canonical, drop_soft, key, load_synonyms, short_company, unify
 from job_agent.schemas import Requirement
 
 
@@ -63,3 +63,17 @@ def test_canonical_drops_examples_in_parentheses():
     assert canonical("Vector Database (Chroma, Qdrant, Milvus)", {}) == "Vector Database"
     assert canonical("向量資料庫（Chroma）", {}) == "向量資料庫"
     assert canonical("(only brackets)", {}) == "(only brackets)"  # 去掉後變空的 → 保留原樣
+
+# 公司名稱：卡片顯示用，只去掉結尾的法律形式
+@pytest.mark.parametrize("name, expected", [
+    ("廣達電腦股份有限公司", "廣達電腦"),
+    ("XX有限公司", "XX"),
+    ("Synology", "Synology"),
+    ("美商XX股份有限公司台灣分公司", "美商XX股份有限公司台灣分公司"),   # 不在結尾 → 不動
+    ("股份有限公司", "股份有限公司"),                                   # 去掉後是空的 → 原樣
+    ("  廣達電腦股份有限公司 ", "廣達電腦"),                             # 前後空白去掉
+    ("  Synology  ", "Synology"),
+    (None, None),
+])
+def test_short_company(name, expected):
+    assert short_company(name) == expected

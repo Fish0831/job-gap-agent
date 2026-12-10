@@ -26,3 +26,20 @@ class ImportResult(BaseModel):
     preferred: list[str]     # 加分技能名稱
     cost_usd: float          # 這次拆解花的錢（讀快取 → 0）
     seconds: float           # 這次 import_job 從開始到結束的秒數
+
+
+class JobCard(ImportResult):
+    """收一份職缺＋比對的結果（Chrome 按鈕的卡片）。docs/design-local-agent.md 3.3。
+
+    繼承 ImportResult：原有欄位意思不變（舊的擴充功能照樣能顯示），只有三個不同：
+    - company：顯示用名稱（normalize.short_company 去掉「股份有限公司」），原始名稱不另外放
+    - cost_usd：這次請求的總花費（拆解＋比對）；兩步都讀快取 → 0
+    - seconds：從 service.analyze_job 開始算（包含比對）
+    還沒做：rank、n_collected（W2-3）、languages（W3）。
+    """
+
+    match_cached: bool               # True = 這次比對沒呼叫 Claude（讀快取，或全部名稱對上不用問）
+    fit: float                       # 0–1：market.job_fit(run).fit
+    required_counts: dict[str, int]  # {"have": .., "partial": .., "missing": ..}；「A 或 B」一組算一個，加起來 = job_fit 的 n_required
+    top_gaps: list[str]              # 必備缺口前 5 個技能名稱（report.gaps 的順序）
+    no_evidence: list[str]           # 同一個技能、只差作品證據的「部分」：必備在前、加分在後（之後的技能面試檢查從這裡挑）

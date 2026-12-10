@@ -15,10 +15,11 @@ from anthropic import APIConnectionError
 from fastapi.testclient import TestClient
 
 from api import security
-from api.main import DOCS_ENV, MAX_CHARS, MIN_CHARS, app, create_app, get_client
+from api.main import DOCS_ENV, MAX_CHARS, MIN_CHARS, app, create_app, get_client, get_profile
 from api.security import load_token, server_token
 from job_agent import collected, service
 from job_agent.llm import LLMError
+from job_agent.schemas import Profile
 
 TOKEN = "test-token"
 EXTENSION = "chrome-extension://" + "abcdefghijklmnop" * 2   # 擴充功能 id：32 個 a–p 字母
@@ -29,6 +30,11 @@ EXTRACTED = {"title": "AI Engineer", "company": "ACME", "min_years": None, "resp
     {"skill": "Docker", "original_text": "Docker 經驗者佳", "category": "infra", "required": False, "any_of": None},
 ]}
 OK = {"X-Token": TOKEN}
+# Python 有證據、Docker 沒證據：EXTRACTED 的兩個技能都名稱對上 → 比對不呼叫 Claude，舊測試的 claude.calls 不變
+PROFILE = Profile.model_validate({
+    "evidence": [{"id": "p", "type": "project", "summary": "x"}],
+    "skills": [{"name": "Python", "level": "working", "evidence": ["p"]}, {"name": "Docker", "level": "basic"}],
+})
 
 
 @pytest.fixture
@@ -42,6 +48,7 @@ def http(tmp_path, monkeypatch, claude):
     monkeypatch.chdir(tmp_path)  # collected/、cache/、profile.yaml 都是相對路徑
     app.dependency_overrides[server_token] = lambda: TOKEN
     app.dependency_overrides[get_client] = lambda: claude
+    app.dependency_overrides[get_profile] = lambda: PROFILE
     yield TestClient(app)
     app.dependency_overrides.clear()
 
@@ -287,3 +294,66 @@ def test_no_requirements_422_and_nothing_saved(http, claude, fake):
     assert claude.calls == 1
     assert http.get("/v1/jobs", headers=OK).json() == []
     assert TEXT.strip() not in r.text
+
+
+# ----- profile.yaml（get_profile）-----
+
+def test_no_profile_409_before_saving_or_calling_claude(http, claude, tmp_path):
+    del app.dependency_overrides[get_profile]           # 用真的 get_profile；tmp 裡沒有 profile.yaml
+    r = post_job(http)
+    assert r.status_code == 409
+    assert "no profile.yaml" in r.json()["detail"]
+    assert claude.calls == 0 and not collected.COLLECTED_DIR.exists()   # dependency 在 handler 之前 → 不存檔、不花錢
+
+
+@pytest.mark.parametrize("content", [
+    "skills: [機密技能\n",                                  # yaml 語法錯
+    "skills:\n  - name: 機密技能\n    level: 很強\n",        # yaml 對，但不合 Profile（缺 evidence、level 不對）
+])
+def test_invalid_profile_409_without_file_content(http, claude, tmp_path, content):
+    del app.dependency_overrides[get_profile]
+    (tmp_path / "profile.yaml").write_text(content, encoding="utf-8")
+    r = post_job(http)
+    assert r.status_code == 409
+    assert r.json()["detail"] == "profile.yaml is invalid; see the server log"
+    assert "機密技能" not in r.text                                   # 錯誤細節只進 log
+    assert claude.calls == 0 and not collected.COLLECTED_DIR.exists()
+
+
+def test_import_returns_job_card(http, claude):
+    r = post_job(http)
+    assert r.status_code == 200
+    body = r.json()
+    assert body["fit"] == 1.0 and body["required_counts"] == {"have": 1, "partial": 0, "missing": 0}
+    assert body["top_gaps"] == [] and body["no_evidence"] == ["Docker"]   # Docker 加分、名稱對上但沒證據
+    assert body["match_cached"] is True                                   # 全部名稱對上 → 比對不用問 Claude
+    assert claude.calls == 1                                              # 只有拆解
+    assert TEXT.strip() not in r.text                                     # 回應不含原文
+
+
+def test_profile_yaml_reread_every_request(http, tmp_path):
+    """真的 get_profile 讀 profile.yaml；改了檔案下一個請求就用新的（不用重開服務）。"""
+    del app.dependency_overrides[get_profile]
+    path = tmp_path / "profile.yaml"
+    path.write_text(PROFILE.model_dump_json(), encoding="utf-8")         # JSON 也是合法的 YAML
+    assert post_job(http).json()["no_evidence"] == ["Docker"]
+
+    docker_with_evidence = PROFILE.model_copy(deep=True)
+    docker_with_evidence.skills[1].evidence = ["p"]
+    path.write_text(docker_with_evidence.model_dump_json(), encoding="utf-8")
+    assert post_job(http).json()["no_evidence"] == []
+
+
+def test_match_failure_502_analysis_failed_and_file_kept(http, claude, monkeypatch):
+    """拆解成功、比對那一步失敗 → 502；訊息說「分析失敗」（不只是拆解），收藏檔還在。
+    （再按一次只重做比對：由 test_service.py 的 test_analyze_match_failure_keeps_files_and_retry_only_matches 負責）"""
+    def failing_match(*args, **kwargs):
+        raise LLMError("bad 機密職缺內容")
+
+    monkeypatch.setattr(service, "match", failing_match)
+    r = post_job(http)
+    assert r.status_code == 502
+    assert "analysis failed" in r.json()["detail"] and "LLMError" in r.json()["detail"]
+    assert "機密職缺內容" not in r.text
+    assert claude.calls == 1                                              # 拆解真的跑了
+    assert [job_id for job_id, _ in collected.list_all()] == ["c001"]

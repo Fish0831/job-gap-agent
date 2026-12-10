@@ -127,7 +127,12 @@ Chrome（104）──►│ extension/   按「加入分析」→ 讀這一頁�
 - 編號用 `c` 開頭（`c001`），不會和樣本的 `01–30` 撞號。
 - 檔案格式和 `jobs/NN.txt` 一樣（`title:`、`company:`、`url:`、`collected:`、`---`、原文），現有的 `read_job`、`extract_requirements`（含快取）直接能用。
 - **同一個網址不重拆：** 用 spike 的 `clean_url`（去掉 `?jobsource=`、`#`）當索引；再按一次 → 直接回傳上次的結果，不花錢。
-- **比對結果也快取：** 比對會呼叫 LLM（`semantic_map`），每次約 US$0.001。快取指紋 = 比對模型＋比對規則＋這份職缺的拆解結果＋`profile.yaml` 的內容。改了 profile → 指紋變了 → 下次看報告時重新比對（本機網頁有「全部重新比對」按鈕，先顯示預估費用）。
+- **比對結果也快取（W2-2 實作）：** 比對會呼叫 LLM（`semantic_map`），每次約 US$0.001。只快取 LLM 那一步，存在 `cache/match/<指紋>.json`（內容是 `MappingResult`）。
+  - **指紋只算送給模型的內容：** 比對模型＋比對規則（`match.SYSTEM`）＋回答格式（`MappingResult` 的 JSON Schema）＋這次的 user 字串（profile 的技能名稱和別名、還沒名稱對上的職缺技能和原文片段）。和拆解快取（`extract.cache_path`）同一條原則。
+  - **profile 補證據不重新比對：** 證據、熟練度、同義詞表、`decide()` 的狀態規則都是程式每次重算、不送給模型 → 不算進指紋。補了證據 → 讀快取、不花錢，狀態照新證據變（部分 → 有）。改了技能名稱或別名 → 送給模型的內容變了 → 重新比對。
+  - 檔名不帶職缺編號：輸入一樣，答案就該一樣，不同職缺可以共用。
+  - 寫檔先寫同資料夾的暫存檔再 `replace`：同時兩個請求不會讀到寫一半的檔案。
+  - 只有收藏職缺（`service.analyze_job`）用快取；`pipeline.py`、評估、CLI 不給 `cache_dir`，照舊每次真的呼叫（穩定度評估要量的就是每次呼叫的差異）。
 - 新增 `job_agent/collected.py`：`save(url, title, text) -> job_id`、`find_by_url(url)`、`list_all()`、`load(job_id)`。`.gitignore` 加 `collected/`、`.jga/`。
 
 ### L4：本機網頁用 Streamlit
@@ -246,25 +251,38 @@ spike 找到的問題，各用最便宜、最可靠的一層處理：
 
 **花 12–15 秒怎麼辦：** spike 實測 12–15 秒。小視窗先顯示「分析中」。**小視窗被關掉時，伺服器照樣做完並存檔**（同步的 handler 在 thread pool 跑，連線斷了不會中斷），重新打開小視窗時用 `/v1/jobs/lookup` 拿結果。W2 實測確認這件事。
 
-### 3.3 卡片內容（草稿，新增 `job_agent/dto.py`）
+### 3.3 卡片內容（`job_agent/dto.py`，W2-2）
+
+`JobCard` 繼承 W1 的 `ImportResult`：原有欄位意思不變（舊的擴充功能照樣能顯示），只有 `company`、`cost_usd`、`seconds` 的意思改了（見註解）。
 
 ```python
-class JobCard(BaseModel):
-    job_id: str                 # c001
-    title: str                  # 顯示用（已去代碼）
-    company: str | None         # 顯示用（已去「股份有限公司」）
-    url: str
-    collected: str              # 2026-12-14
-    cached: bool                # True = 收過，這次沒花錢
-    fit: float                  # 0–1，market.job_fit
-    rank: int                   # 在收藏裡排第幾
-    n_collected: int
-    required: dict[str, int]    # {"have": 9, "partial": 4, "missing": 3}
-    top_gaps: list[str]         # 必備缺口前 5 個（report.gaps 的順序）
-    no_evidence: list[str]      # 「部分」裡因為沒有作品證據的技能（之後的技能面試檢查從這裡挑）
-    languages: list[str]        # 語言要求（W3）
-    cost_usd: float             # 這次花了多少（本機版顯示；公開 demo 不顯示）
+class ImportResult(BaseModel):     # W1
+    job_id: str                    # c001
+    title: str                     # 模型從原文抽的職稱（還沒去代碼）
+    company: str | None
+    url: str                       # 收藏檔裡存的網址
+    already_collected: bool        # True = 這個網址以前收過，沒有存新檔
+    cached: bool                   # True = 這次的拆解讀快取
+    text_chars: int
+    n_requirements: int
+    required: list[str]            # 必備技能名稱
+    preferred: list[str]           # 加分技能名稱
+    cost_usd: float
+    seconds: float
+
+class JobCard(ImportResult):       # W2-2
+    # company：顯示用（normalize.short_company 去掉結尾的「股份有限公司」「有限公司」），原始名稱不另外放
+    # cost_usd：這次請求的總花費（拆解＋比對）；兩步都讀快取 → 0
+    # seconds：從 service.analyze_job 開始算
+    match_cached: bool               # True = 這次比對沒呼叫 Claude（讀快取，或全部名稱對上不用問）
+    fit: float                       # 0–1，market.job_fit(run).fit
+    required_counts: dict[str, int]  # {"have": 9, "partial": 4, "missing": 3}；「A 或 B」一組算一個，加起來 = n_required
+    top_gaps: list[str]              # 必備缺口前 5 個（report.gaps 的順序）
+    no_evidence: list[str]           # 「部分」裡同一個技能（name／same）但沒有作品證據的：必備在前、加分在後
+                                     # （之後的技能面試檢查從這裡挑）
 ```
+
+還沒做：`rank`、`n_collected`（在收藏裡排第幾，W2-3）、`languages`（語言要求，W3）；`collected`（收集日期）在 `GET /v1/jobs` 有，卡片先不放，W2-3 做 lookup 時加入。
 
 ### 3.4 錯誤
 
@@ -302,7 +320,7 @@ class JobCard(BaseModel):
 | `clean_page_text` | 重複段落刪掉、不重複的保留、只重複 1–2 行的不刪 |
 | `collected.py` | 存檔格式能被 `read_job` 讀；編號遞增；同網址（不同 `?jobsource=`）找得到；不同網址不會撞 |
 | `api/` | 401／403／413／422／409；同網址第二次 `cached: true` 而且假 Claude 沒被呼叫；502 時原文已存 |
-| 比對快取 | profile 改了 → 重新比對；沒改 → 不呼叫 |
+| 比對快取 | 只有技能名稱或別名改了才重新比對；補證據不會（有／部分由程式用證據重算）；都沒改 → 不呼叫 |
 | 語言要求 | `English Proficiency` 被拿出來、不算進 `job_fit` |
 | `service.py` | D1「行為不變」：用同一個假 Claude，`app.py` 改走 `service.py` 前後的結果相同 |
 
@@ -391,4 +409,4 @@ class JobCard(BaseModel):
 3. 同一個引擎有兩個入口：公開網站回答「台灣 AI 市場要什麼」，本機版回答「我收藏的職缺我適不適合」；兩者的資料來源、費用和法律風險不同，所以分開。
 4. 本機服務只綁 127.0.0.1、每個請求要帶 token、只接受擴充功能來源，因為瀏覽器裡任何網頁都能對 localhost 發請求。
 5. spike 找到的問題各用最便宜的一層解決：重複內容用程式刪、相似職缺用拆解規則、語言要求用名單另外列，改之前都先量。
-6. 同一個網址不重拆、比對結果有快取，指紋包含 profile，所以改了技能檔才會重新比對。
+6. 同一個網址不重拆、比對結果有快取，指紋只算送給模型的內容：只有技能名稱或別名改了才重新比對；補證據不會（有／部分由程式用證據重算）。

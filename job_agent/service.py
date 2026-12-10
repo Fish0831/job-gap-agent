@@ -1,6 +1,7 @@
 """入口共用的流程：
 - analyze_resume：一次完整的履歷分析（履歷檔案 → 技能草稿 → 和多份職缺平行比對）
 - import_job：收一份職缺（Chrome 按鈕 → 存進 collected/ → 拆解）
+- analyze_job：import_job ＋ 和 profile 比對 → 卡片（JobCard）
 
 為什麼抽成獨立的檔案：公開網頁 demo（app.py）和之後的本機 API（api/）要跑同一份流程
 （docs/design-local-agent.md L1：一個引擎、兩個入口）。流程放這裡，兩個入口只負責各自的「外殼」：
@@ -13,17 +14,25 @@
 
 import threading
 import time
+from pathlib import Path
 from typing import Callable
 
 from job_agent import collected
-from job_agent.dto import ImportResult
+from job_agent.anyof import best, conditions
+from job_agent.dto import ImportResult, JobCard
 from job_agent.extract import cache_path, extract_requirements
+from job_agent.market import Run, job_fit
+from job_agent.match import match
+from job_agent.normalize import short_company
 from job_agent.pagetext import clean_page_text
 from job_agent.pipeline import analyze
+from job_agent.report import TOP_N, gaps
 from job_agent.resume import profile_from_text, read_resume_bytes
-from job_agent.schemas import JobRequirements
+from job_agent.schemas import JobRequirements, MatchResult, Profile
 
 STEPS = ("read", "profile", "match")  # on_step 會依序收到的代號
+# 收藏職缺的比對快取。相對路徑，和拆解快取（cache/）、收藏（collected/）一樣以服務啟動的資料夾為準。
+MATCH_CACHE_DIR = Path("cache") / "match"
 
 # 「查有沒有收過＋存檔」要一次做完：API 的 handler 在 thread pool 跑，同一個新網址連按兩次時，
 # 兩個請求可能都查到「沒收過」→ 各存一份。只鎖這兩步（讀檔頭、寫一個小檔，毫秒級）；
@@ -143,3 +152,55 @@ def import_job(url: str, page_title: str, text: str, client=None) -> ImportResul
         cost_usd=stats["cost_usd"],
         seconds=round(time.perf_counter() - start, 2),
     )
+
+
+# ===== analyze_job：收職缺＋比對 → 卡片 =====
+
+def required_counts(results: list[MatchResult]) -> dict[str, int]:
+    """必備條件的有／部分／沒有各幾個。「A 或 B」一組算一個，狀態取成員裡最好的。
+    挑哪些技能、怎麼分組和 market.job_fit 完全一樣（沒有必備技能的職缺看全部）→ 三個加起來 = n_required，
+    卡片上的數字和適合度算的是同一批條件。"""
+    req = [m for m in results if m.required] or results
+    counts = {"have": 0, "partial": 0, "missing": 0}
+    for cond in conditions(req):
+        counts[best([m.status for m in cond])] += 1
+    return counts
+
+
+def no_evidence(results: list[MatchResult]) -> list[str]:
+    """「部分」裡只差作品證據的技能：名稱對上或 LLM 說是同一個技能（name／same），但 profile 沒寫證據。
+    related 不算：那是「相關技能」，缺的是技能本身，不是證據。必備在前、加分在後，各自照比對結果的順序。"""
+    def lacks(m: MatchResult) -> bool:
+        return m.status == "partial" and m.how in ("name", "same") and not m.evidence
+    return [m.skill for m in results if m.required and lacks(m)] + [m.skill for m in results if not m.required and lacks(m)]
+
+
+def analyze_job(url: str, page_title: str, text: str, profile: Profile, client=None) -> JobCard:
+    """收一份職缺（import_job：存檔＋拆解）→ 和 profile 比對 → 卡片。流程見 docs/design-local-agent.md 3.2。
+
+    - import_job 用模組裡的名稱呼叫：測試會 monkeypatch service.import_job 模擬失敗。
+    - 拆解結果再讀一次 extract_requirements：import_job 只回卡片要的欄位，不回 JobRequirements；
+      剛拆完一定命中快取、不花錢。費用照樣加進總花費（正常是 0；萬一沒命中也不會少算）。
+    - 比對快取在 MATCH_CACHE_DIR：同一份職缺、送給模型的 profile 內容（技能名稱、別名）沒變 → 不再花錢。
+    - 比對不存執行軌跡：user 裡有職缺原文片段（original_text），和拆解不存軌跡的理由一樣。
+    - 比對失敗（LLMError、APIError、ValidationError）原樣往外丟：收藏檔和拆解快取都已經在了，
+      再按一次 → 拆解讀快取、只重做比對。
+    """
+    start = time.perf_counter()
+    imported = import_job(url, page_title, text, client=client)
+    job, extract_stats = extract_requirements(collected.job_path(imported.job_id), client=client, save_trajectory=False)
+    results, match_stats = match(job, profile, client, cache_dir=MATCH_CACHE_DIR, save_trajectory=False)
+
+    fit = job_fit(Run(imported.job_id, job, results))
+    card = {
+        **imported.model_dump(),
+        "company": short_company(imported.company),
+        "cost_usd": round(imported.cost_usd + extract_stats["cost_usd"] + match_stats["cost_usd"], 6),
+        "seconds": round(time.perf_counter() - start, 2),
+        "match_cached": match_stats["cached"],
+        "fit": fit.fit,
+        "required_counts": required_counts(results),
+        "top_gaps": [m.skill for m in gaps(results) if m.required][:TOP_N],
+        "no_evidence": no_evidence(results),
+    }
+    return JobCard(**card)

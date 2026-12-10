@@ -75,3 +75,19 @@ def drop_soft(requirements: list[Requirement]) -> list[Requirement]:
     有時被標成 soft），拿它決定去留會讓真正的專業能力被丟掉。名單是程式查表，結果固定。"""
     soft = {key(name) for name in SOFT_SKILLS}
     return [r for r in requirements if key(r.skill) not in soft]
+
+# 公司名稱結尾的法律形式：長的放前面（「股份有限公司」的結尾也是「有限公司」，先比短的會剩下「股份」）
+_COMPANY_SUFFIXES = ("股份有限公司", "有限公司")
+
+
+def short_company(name: str | None) -> str | None:
+    """卡片上顯示用的公司名稱：「廣達電腦股份有限公司」→「廣達電腦」。
+    只去掉結尾：「美商XX股份有限公司台灣分公司」不動（分公司、外商的寫法很多，統一公司名稱是以後「選公司比對」的事）。
+    去掉後什麼都不剩（名稱就是「股份有限公司」）→ 回傳去掉前後空白的原名，不回空字串。"""
+    if name is None:
+        return None
+    name = name.strip()
+    for suffix in _COMPANY_SUFFIXES:
+        if name.endswith(suffix):
+            return name[: -len(suffix)].strip() or name
+    return name

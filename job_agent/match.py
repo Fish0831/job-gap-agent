@@ -5,9 +5,16 @@ A. 整理（程式）       去掉軟實力 → 同義詞表換成統一名稱�
 B. 名稱完全對上（程式） 職缺技能 = profile 的 name 或 aliases（寫法差異、同義詞都算）→ 不呼叫 LLM
 C. 語意對應（LLM）     剩下的一次丟給 Claude：對應到哪個 profile 技能、same / related / none
 D. 檢查＋決定狀態（程式）LLM 給的技能名稱要真的存在；evidence 和 level 從 profile 複製
+
+快取（可選，cache_dir）：只快取 C 段 LLM 的回答。A、B、D 段是程式，每次重算，不用快取。
 """
 
+import hashlib
+import json
+import os
 import sys
+import tempfile
+from pathlib import Path
 from typing import Literal
 
 from pydantic import BaseModel, Field
@@ -99,21 +106,65 @@ def exact_match(requirements, profile, synonyms: dict[str, str] | None = None) -
 
 # ===== C. 語意對應 =====
 
-def semantic_map(unmatched: list[Requirement], profile: Profile, client=None, model: str | None = None) -> tuple[MappingResult, dict]:
+def build_user(unmatched: list[Requirement], profile: Profile) -> str:
+    """送給模型的內容。呼叫和快取指紋都用這個函式 → 兩邊一定一致（和 extract.build_user 同一個做法）。
+    profile 只送技能名稱和別名：證據、熟練度不送 → 補證據不會改變這個字串。"""
     skills = "\n".join(
         f"- {s.name}" + (f" (also called: {', '.join(s.aliases)})" if s.aliases else "")
         for s in profile.skills
     )
     reqs = "\n".join(f"- {r.skill}  (posting says: {r.original_text})" for r in unmatched)
-    user = f"Candidate's skill list:\n{skills}\n\nJob requirement skills to map:\n{reqs}"
-    return call_structured(
+    return f"Candidate's skill list:\n{skills}\n\nJob requirement skills to map:\n{reqs}"
+
+
+def cache_path(cache_dir: Path, model: str, user: str) -> Path:
+    """快取檔 = cache_dir / 指紋.json。
+    指紋只算送給模型的東西：比對模型、比對規則（SYSTEM）、回答格式（MappingResult）、這次的 user 字串。
+    證據、熟練度、同義詞表、decide() 的規則都是程式每次重算 → 不算進來：profile 補了證據不會重新比對、不花錢。
+    檔名不帶職缺編號：不同職缺剩下要問的技能剛好一樣時，模型看到的輸入一樣，答案也該共用。"""
+    schema = json.dumps(MappingResult.model_json_schema(), sort_keys=True)
+    fingerprint = hashlib.sha256((model + SYSTEM + schema + user).encode()).hexdigest()[:16]
+    return Path(cache_dir) / f"{fingerprint}.json"
+
+
+def _write_atomic(path: Path, text: str) -> None:
+    """先寫同資料夾的暫存檔再 replace：同時兩個請求時，讀的那一個只會看到「沒有檔案」或「完整的檔案」，
+    不會讀到寫一半的 JSON。暫存檔要在同一個資料夾，replace 才是同一個磁碟上的改名（不是複製）。"""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f"{path.stem}.", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(text)
+        os.replace(tmp, path)
+    except BaseException:
+        Path(tmp).unlink(missing_ok=True)
+        raise
+
+
+def semantic_map(unmatched: list[Requirement], profile: Profile, client=None, model: str | None = None,
+                 cache_dir: Path | None = None, save_trajectory: bool = True) -> tuple[MappingResult, dict]:
+    """cache_dir：給了才用快取（收藏職缺用）；不給 → 每次真的呼叫（pipeline、評估、CLI：穩定度評估要量的就是每次呼叫的差異）。
+    save_trajectory 原樣交給 call_structured：不送給模型 → 不算進指紋。"""
+    model = model or model_for("match")
+    user = build_user(unmatched, profile)
+    cache = cache_path(cache_dir, model, user) if cache_dir is not None else None
+    if cache is not None and cache.exists():
+        result = MappingResult.model_validate_json(cache.read_text(encoding="utf-8"))
+        stats = {"model": model, "input_tokens": 0, "output_tokens": 0, "cost_usd": 0.0, "seconds": 0.0, "cached": True}
+        return result, stats
+
+    result, stats = call_structured(
         system=SYSTEM,
         user=user,
         schema=MappingResult,
         name="match",
-        model=model or model_for("match"),
+        model=model,
         client=client,
+        save_trajectory=save_trajectory,
     )
+    if cache is not None:
+        _write_atomic(cache, result.model_dump_json(indent=2))
+    return result, {**stats, "cached": False}
 
 
 # ===== D. 檢查＋決定狀態 =====
@@ -136,18 +187,23 @@ def decide(req: Requirement, skill: ProfileSkill | None, how: str, reason: str) 
 
 
 def match(job: JobRequirements, profile: Profile, client=None, model: str | None = None,
-          synonyms: dict[str, str] | None = None) -> tuple[list[MatchResult], dict]:
+          synonyms: dict[str, str] | None = None, cache_dir: Path | None = None,
+          save_trajectory: bool = True) -> tuple[list[MatchResult], dict]:
     """model：比對用哪個模型；不給就照 MATCH_MODEL 設定（模型比較工具會指定）。
-    synonyms：同義詞表；不給就讀 skill_synonyms.yaml。"""
+    synonyms：同義詞表；不給就讀 skill_synonyms.yaml。
+    cache_dir、save_trajectory：原樣交給 semantic_map（預設＝不快取、存軌跡，和以前一樣）。
+    stats["cached"]：這次沒有呼叫 Claude（讀快取，或全部名稱對上根本不用問）→ 呼叫端判斷「這次沒花錢」只看這個。"""
     synonyms = load_synonyms() if synonyms is None else synonyms
     reqs = normalize_groups(dedupe(unify(drop_soft(job.requirements), synonyms)))
     matched, unmatched = exact_match(reqs, profile, synonyms)
 
     mappings: dict[str, SkillMapping] = {}
-    stats = {"cost_usd": 0.0, "llm_called": False, "exact": len(matched), "semantic": len(unmatched)}
+    stats = {"cost_usd": 0.0, "llm_called": False, "cached": True, "exact": len(matched), "semantic": len(unmatched)}
     if unmatched:  # 全部都對上就不花錢
-        result, llm_stats = semantic_map(unmatched, profile, client, model)
-        stats.update(llm_stats, llm_called=True)
+        result, llm_stats = semantic_map(unmatched, profile, client, model,
+                                         cache_dir=cache_dir, save_trajectory=save_trajectory)
+        # llm_called 照字面：讀快取 = 沒有呼叫（cached 和 llm_called 不會同時是 True）
+        stats.update(llm_stats, llm_called=not llm_stats["cached"])
         mappings = {key(m.requirement_skill): m for m in result.mappings}
 
     by_name = {s.name: s for s in profile.skills}

@@ -1,6 +1,8 @@
 from pathlib import Path
 
-from job_agent.match import dedupe, exact_match, match
+import pytest
+
+from job_agent.match import MappingResult, dedupe, exact_match, match
 from job_agent.normalize import key
 from job_agent.schemas import JobRequirements, Profile, Requirement
 
@@ -100,3 +102,96 @@ def test_match_cancels_group_left_with_one_member_and_copies_any_of(fake):
     job_ = job(greq("C#", "g1"), greq("C#/.NET", "g1"), greq("Python", "g2"), greq("Docker", "g2"))
     results, _ = match(job_, PROFILE, fake({"mappings": []}), synonyms=synonyms)
     assert {m.skill: m.any_of for m in results} == {"C#": None, "Python": "g2", "Docker": "g2"}
+
+# ===== 比對快取（cache_dir）=====
+# 自己建小 profile：要改證據、名稱、別名來測指紋；同義詞一律給 {}（不依賴 repo 的表）
+
+EV = [{"id": "p", "type": "project", "summary": "x"}]
+SAME_DOCKER = {"mappings": [
+    {"requirement_skill": "Containerization", "profile_skill": "Docker", "relation": "same", "reason": "x"}]}
+
+
+def small_profile(docker_name="Docker", docker_aliases=(), docker_evidence=()):
+    return Profile.model_validate({"evidence": EV, "skills": [
+        {"name": "Python", "level": "working", "evidence": ["p"]},
+        {"name": docker_name, "level": "basic", "aliases": list(docker_aliases), "evidence": list(docker_evidence)},
+    ]})
+
+
+CACHE_JOB = job(req("Python"), req("Containerization"))   # Python 名稱對上；Containerization 要問 LLM
+
+
+def files_under(root):
+    return sorted(p.relative_to(root).as_posix() for p in root.rglob("*") if p.is_file())
+
+
+def test_no_cache_dir_calls_every_time_and_writes_no_cache(tmp_path, monkeypatch, fake):
+    monkeypatch.chdir(tmp_path)
+    for _ in range(2):
+        client = fake(SAME_DOCKER)
+        _, stats = match(CACHE_JOB, small_profile(), client, synonyms={})
+        assert client.calls == 1                                   # 和以前一樣：每次真的呼叫
+        assert stats["cached"] is False and stats["llm_called"] is True and stats["cost_usd"] > 0
+    assert all(f.startswith("trajectories/") for f in files_under(tmp_path))   # 只有軌跡，沒有快取檔
+
+
+def test_cache_second_call_skips_claude(tmp_path, monkeypatch, fake):
+    monkeypatch.chdir(tmp_path)
+    cache = tmp_path / "m"
+    first_client = fake(SAME_DOCKER)
+    first, first_stats = match(CACHE_JOB, small_profile(), first_client, synonyms={}, cache_dir=cache)
+    assert first_client.calls == 1 and first_stats["cached"] is False and first_stats["cost_usd"] > 0
+    assert len(list(cache.iterdir())) == 1
+    saved = next(cache.iterdir())
+    assert MappingResult.model_validate_json(saved.read_text(encoding="utf-8")).mappings[0].profile_skill == "Docker"
+
+    client = fake(SAME_DOCKER)
+    second, stats = match(CACHE_JOB, small_profile(), client, synonyms={}, cache_dir=cache)
+    assert client.calls == 0
+    assert stats["cost_usd"] == 0 and stats["cached"] is True and stats["llm_called"] is False
+    assert second == first
+    assert len(list(cache.iterdir())) == 1                         # 沒有多存一份（也沒有留下暫存檔）
+
+
+def test_cache_hit_when_only_evidence_changes_but_status_follows_new_evidence(tmp_path, monkeypatch, fake):
+    """證據不送給模型 → 不算進指紋：補了證據不重新比對，但 decide() 照新證據重算狀態。"""
+    monkeypatch.chdir(tmp_path)
+    cache = tmp_path / "m"
+    before, _ = match(CACHE_JOB, small_profile(), fake(SAME_DOCKER), synonyms={}, cache_dir=cache)
+    assert {m.skill: m.status for m in before}["Containerization"] == "partial"
+
+    client = fake(SAME_DOCKER)
+    after, stats = match(CACHE_JOB, small_profile(docker_evidence=["p"]), client, synonyms={}, cache_dir=cache)
+    assert client.calls == 0 and stats["cached"] is True
+    container = next(m for m in after if m.skill == "Containerization")
+    assert container.status == "have" and container.evidence == ["p"]
+
+
+@pytest.mark.parametrize("changed", [{"docker_name": "Docker Engine"}, {"docker_aliases": ["Container"]}])
+def test_cache_miss_when_skill_name_or_alias_changes(tmp_path, monkeypatch, fake, changed):
+    """技能名稱、別名有送給模型 → 改了就是不同的問題，要重新問。"""
+    monkeypatch.chdir(tmp_path)
+    cache = tmp_path / "m"
+    match(CACHE_JOB, small_profile(), fake(SAME_DOCKER), synonyms={}, cache_dir=cache)
+
+    client = fake(SAME_DOCKER)
+    _, stats = match(CACHE_JOB, small_profile(**changed), client, synonyms={}, cache_dir=cache)
+    assert client.calls == 1 and stats["cached"] is False
+    assert len(list(cache.iterdir())) == 2
+
+
+def test_all_exact_is_cached_without_calling_or_writing(tmp_path, fake):
+    cache = tmp_path / "m"
+    client = fake(SAME_DOCKER)
+    _, stats = match(job(req("Python"), req("Docker")), small_profile(), client, synonyms={}, cache_dir=cache)
+    assert client.calls == 0
+    assert stats["cached"] is True and stats["llm_called"] is False and stats["cost_usd"] == 0
+    assert not cache.exists()                                      # 沒問 LLM → 沒有東西可以快取
+
+
+def test_save_trajectory_false_writes_no_trajectory(tmp_path, monkeypatch, fake):
+    monkeypatch.chdir(tmp_path)   # conftest 已清掉 SAVE_TRAJECTORIES（預設＝存）→ 沒存一定是參數的作用
+    client = fake(SAME_DOCKER)
+    match(CACHE_JOB, small_profile(), client, synonyms={}, cache_dir=tmp_path / "m", save_trajectory=False)
+    assert client.calls == 1
+    assert not (tmp_path / "trajectories").exists()

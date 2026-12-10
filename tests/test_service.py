@@ -12,8 +12,10 @@ import time
 
 import pytest
 
-from job_agent import collected, pipeline, service
-from job_agent.llm import LLMError
+from job_agent import collected, extract, pipeline, service
+from job_agent import match as match_module
+from job_agent.dto import JobCard
+from job_agent.llm import DEFAULT_MODEL, LLMError, cost_of
 from job_agent.pagetext import clean_page_text
 from job_agent.pipeline import analyze
 from job_agent.resume import MIN_CHARS
@@ -320,3 +322,155 @@ def test_import_not_job_page_saves_no_trajectory(fake, in_tmp):
         service.import_job(URL, "t", PAGE, client=client)
     assert client.calls == 1
     assert no_trajectories(in_tmp)
+
+
+# ===== analyze_job：收職缺＋比對 → 卡片 =====
+
+class SequenceClient:
+    """依序回答的假 Claude：第 1 次呼叫回 responses[0]、第 2 次回 responses[1]…；多呼叫就讓測試失敗。
+    conftest 的 FakeClient 每次都回同一份 JSON，但 analyze_job 會先拆解、再比對，兩步要的回答不一樣。
+    記下每次的 system → 知道被呼叫的是拆解還是比對（steps()）。"""
+
+    def __init__(self, *responses):
+        self.responses = list(responses)
+        self.systems = []
+        self.messages = self
+
+    @property
+    def calls(self):
+        return len(self.systems)
+
+    def create(self, **kwargs):
+        if self.calls >= len(self.responses):
+            raise AssertionError("Claude 被呼叫的次數比預期多")
+        self.systems.append(kwargs["system"])
+        return self.responses[self.calls - 1]
+
+
+def steps(client):
+    return ["extract" if s == extract.SYSTEM else "match" if s == match_module.SYSTEM else "?" for s in client.systems]
+
+
+def r(skill, required=True, any_of=None, original=None):
+    return {"skill": skill, "original_text": original or f"熟悉 {skill}", "category": "other",
+            "required": required, "any_of": any_of}
+
+
+CARD_PAGE = ("AI 工程師\n必備條件\n熟悉 Python\nFastAPI 加分\n熟悉 Docker\n熟悉 LangGraph\n熟悉 Kubernetes\n"
+             "熟悉 Terraform\n熟悉 Go 或 Rust\nRedis 加分\n")
+# FastAPI（加分）故意排在 Docker（必備）前面：no_evidence 要「必備在前」，不是照原本順序
+CARD_EXTRACTED = {"title": "AI Engineer", "company": "廣達電腦股份有限公司", "min_years": None, "responsibilities": [],
+                  "requirements": [
+                      r("Python"), r("FastAPI", required=False, original="FastAPI 加分"), r("Docker"), r("LangGraph"),
+                      r("Kubernetes"), r("Terraform"),
+                      r("Go", any_of="g1", original="熟悉 Go 或 Rust"), r("Rust", any_of="g1", original="熟悉 Go 或 Rust"),
+                      r("Redis", required=False, original="Redis 加分"),
+                  ]}
+CARD_PROFILE = Profile.model_validate({
+    "evidence": [{"id": "p", "type": "project", "summary": "x"}],
+    "skills": [{"name": "Python", "level": "working", "evidence": ["p"]},
+               {"name": "Docker", "level": "basic"},                       # 名稱對上、沒證據 → 部分
+               {"name": "FastAPI", "level": "working"},                    # 同上（加分）
+               {"name": "AI Agent", "level": "basic", "evidence": ["p"]}],
+})
+
+
+def none(skill):
+    return {"requirement_skill": skill, "profile_skill": None, "relation": "none", "reason": "x"}
+
+
+CARD_MAPPING = {"mappings": [
+    {"requirement_skill": "LangGraph", "profile_skill": "AI Agent", "relation": "related", "reason": "都是 agent"},
+    none("Kubernetes"), none("Terraform"), none("Go"), none("Rust"), none("Redis"),
+]}
+
+
+@pytest.fixture
+def one_call(fake):
+    """FakeClient 一次呼叫的費用（用量固定）→ 驗證卡片的 cost_usd 是幾次呼叫加起來。"""
+    return cost_of(fake({}).response.usage, DEFAULT_MODEL)
+
+
+@pytest.fixture
+def card_env(in_tmp, monkeypatch):
+    """比對不讀 repo 的同義詞表（表會變，測試不該跟著壞）。"""
+    monkeypatch.setattr(match_module, "load_synonyms", lambda: {})
+    return in_tmp
+
+
+def test_analyze_job_card(fake, card_env, one_call):
+    client = SequenceClient(fake(CARD_EXTRACTED).response, fake(CARD_MAPPING).response)
+    card = service.analyze_job(URL, "AI 工程師｜廣達", CARD_PAGE, CARD_PROFILE, client=client)
+
+    assert isinstance(card, JobCard)
+    assert steps(client) == ["extract", "match"]
+    assert card.company == "廣達電腦"                                  # 顯示用名稱
+    assert card.cached is False and card.match_cached is False and card.already_collected is False
+    # 必備條件：Python 有；Docker（沒證據）、LangGraph（相關）部分；Kubernetes、Terraform、「Go 或 Rust」沒有
+    assert card.required_counts == {"have": 1, "partial": 2, "missing": 3}
+    assert sum(card.required_counts.values()) == 6                     # = job_fit 的 n_required（Go 或 Rust 算一個）
+    assert card.fit == round((1 + 0.5 * 2) / 6, 3)
+    # report.gaps 的順序：必備沒有 → 必備部分；只取必備、前 5 個（Redis 是加分、LangGraph 是第 6 個）
+    assert card.top_gaps == ["Kubernetes", "Terraform", "Go", "Rust", "Docker"]
+    # 只差證據的「部分」：必備在前、加分在後；LangGraph 是 related（缺技能本身）→ 不算
+    assert card.no_evidence == ["Docker", "FastAPI"]
+    assert card.cost_usd == pytest.approx(2 * one_call)               # 拆解＋比對
+    assert card.required == ["Python", "Docker", "LangGraph", "Kubernetes", "Terraform", "Go", "Rust"]
+
+
+def test_any_of_group_counts_once(fake, card_env):
+    page = "AI 工程師\n熟悉 Python 或 C#\n熟悉 Kubernetes\n"
+    extracted = {**CARD_EXTRACTED, "requirements": [
+        r("Python", any_of="g1", original="熟悉 Python 或 C#"), r("C#", any_of="g1", original="熟悉 Python 或 C#"),
+        r("Kubernetes"),
+    ]}
+    mapping = {"mappings": [none("C#"), none("Kubernetes")]}
+    card = service.analyze_job(URL, "t", page, CARD_PROFILE,
+                               client=SequenceClient(fake(extracted).response, fake(mapping).response))
+
+    # 「Python 或 C#」會 Python 就滿足 → 一個「有」；三個技能只算兩個條件
+    assert card.required_counts == {"have": 1, "partial": 0, "missing": 1}
+    assert card.fit == 0.5
+    assert card.top_gaps == ["Kubernetes"]                             # C# 那組已經滿足，不算缺口
+
+
+def test_analyze_same_page_again_costs_nothing(fake, card_env):
+    first = service.analyze_job(URL, "t", CARD_PAGE, CARD_PROFILE,
+                                client=SequenceClient(fake(CARD_EXTRACTED).response, fake(CARD_MAPPING).response))
+    client = SequenceClient()                                          # 一次都不准呼叫
+    second = service.analyze_job("https://www.104.com.tw/job/8abc1?jobsource=hotjob_chr", "t", CARD_PAGE,
+                                 CARD_PROFILE, client=client)
+
+    assert client.calls == 0
+    assert second.cached is True and second.match_cached is True and second.cost_usd == 0
+    assert second.already_collected is True
+    volatile = {"already_collected", "cached", "match_cached", "cost_usd", "seconds"}
+    assert second.model_dump(exclude=volatile) == first.model_dump(exclude=volatile)
+
+
+def test_analyze_match_failure_keeps_files_and_retry_only_matches(fake, card_env, one_call):
+    client = SequenceClient(fake(CARD_EXTRACTED).response, fake(CARD_MAPPING, stop_reason="max_tokens").response)
+    with pytest.raises(LLMError):
+        service.analyze_job(URL, "t", CARD_PAGE, CARD_PROFILE, client=client)
+
+    assert steps(client) == ["extract", "match"]
+    assert [job_id for job_id, _ in collected.list_all()] == ["c001"]  # 收藏檔還在
+    assert len(list((card_env / "cache").glob("c001_*.json"))) == 1    # 拆解快取還在
+    assert not (card_env / "cache" / "match").exists()                 # 比對失敗 → 沒有比對快取
+
+    retry = SequenceClient(fake(CARD_MAPPING).response)
+    card = service.analyze_job(URL, "t", CARD_PAGE, CARD_PROFILE, client=retry)
+
+    assert steps(retry) == ["match"]                                   # 拆解讀快取，只重做比對
+    assert card.cached is True and card.match_cached is False
+    assert card.cost_usd == pytest.approx(one_call)
+    assert [job_id for job_id, _ in collected.list_all()] == ["c001"]
+
+
+def test_analyze_saves_match_cache_but_no_trajectory(fake, card_env):
+    client = SequenceClient(fake(CARD_EXTRACTED).response, fake(CARD_MAPPING).response)
+    service.analyze_job(URL, "t", CARD_PAGE, CARD_PROFILE, client=client)
+
+    assert client.calls == 2                                           # 兩步都真的呼叫了（不是讀快取才沒存軌跡）
+    assert len(list((card_env / "cache" / "match").glob("*.json"))) == 1
+    assert no_trajectories(card_env)
