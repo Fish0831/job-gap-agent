@@ -37,6 +37,19 @@ def default_models(monkeypatch):
         monkeypatch.delenv(f"{step}_MODEL", raising=False)
     monkeypatch.delenv("SAVE_TRAJECTORIES", raising=False)
 
+
+@pytest.fixture(autouse=True)
+def trajectories_in_tmp(monkeypatch, tmp_path):
+    """測試的執行軌跡寫到 tmp_path，不留在 repo 的 trajectories/。
+
+    llm._save_trajectory 是在呼叫時才讀 llm.TRAJECTORY_DIR → 換掉模組變數就夠。
+    用同一個 tmp_path：chdir 到 tmp_path 再檢查 trajectories/ 的測試，兩者是同一個資料夾，原本的斷言照過。
+    只換位置、不關掉存檔（SAVE_TRAJECTORIES 照舊是預設＝存）：測試才能檢查「沒存是參數的作用」。
+    """
+    from job_agent import llm
+
+    monkeypatch.setattr(llm, "TRAJECTORY_DIR", tmp_path / "trajectories")
+
 @pytest.fixture(autouse=True)
 def clear_streamlit_cache():
     """app.py 用 st.cache_data／st.cache_resource 記住樣本和每日預算；同一次 pytest 裡會跨測試共用

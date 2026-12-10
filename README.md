@@ -35,6 +35,46 @@ python -m streamlit run app.py          # opens http://localhost:8501; reads ANT
 
 To deploy on Streamlit Community Cloud, point it at `app.py` and put `ANTHROPIC_API_KEY` (and optionally `DAILY_BUDGET_USD`) in the app's Secrets — never in the repo.
 
+## Local version (Chrome button)
+
+Runs on your own computer. While browsing job postings, press a Chrome button to collect the posting and match it against your own `profile.yaml`. The posting text is stored only on your machine, in `collected/`.
+
+```
+job page ─► Chrome button ─► local service (127.0.0.1:8765) ─► save to collected/ ─► extract ─► match profile.yaml ─► job card
+```
+
+You need: Python, `ANTHROPIC_API_KEY` in `.env`, and a `profile.yaml` (see `profile.example.yaml`).
+
+1. Start the local service. It prints a token:
+
+   ```bash
+   python -m api
+   ```
+
+2. In Chrome, open `chrome://extensions`, turn on **Developer mode**, click **Load unpacked** and pick the `extension/` folder.
+3. Open a job posting page and click the extension's button.
+4. The first time, open **設定** (Settings) in the popup and paste the token.
+5. Press **加入分析** (Add to analysis). The card appears after about 15 seconds. Closing the popup does not stop the analysis.
+
+What the card shows:
+
+- **Title / company** — extracted from the page by the model ("（沒抽到公司）" when no company was found).
+- **Fit (%)** — share of required conditions you meet: have = 1, partial = 0.5, missing = 0. "A or B" counts as one condition.
+- **必備條件 (required)** — how many required conditions are have / partial / missing.
+- **最該補的必備技能 (top gaps)** — up to 5 required skills that are missing or only partial, in priority order (computed in code).
+- **會但沒有作品證據 (no evidence)** — skills you listed but cannot yet prove with a project in `profile.yaml`.
+- **Footer** — the collected job id (new or already collected), what this press cost, and how long it took.
+
+Privacy and security:
+
+- The service binds to `127.0.0.1` only, so other computers on the network cannot reach it.
+- Every request needs the token (`X-Token` header), and only the Chrome extension origin is accepted, so other web pages open in your browser cannot call it.
+- The extension uses `activeTab`: it can read a page only when you press the button, and only that tab. It sends nothing anywhere except `127.0.0.1:8765`.
+- Collected postings are not written to `trajectories/` (no run traces).
+- `collected/` and `cache/` are git-ignored.
+
+Cost: a new posting costs about **US$0.002–0.004** (extract + match). Pressing the button again on the same page costs $0 (both steps are cached).
+
 ## How it works
 
 ```
