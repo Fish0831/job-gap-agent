@@ -55,25 +55,27 @@ You need: Python, `ANTHROPIC_API_KEY` in `.env`, and a `profile.yaml` (see `prof
 3. Open a job posting page and click the extension's button.
 4. The first time, open **設定** (Settings) in the popup and paste the token.
 5. Press **加入分析** (Add to analysis). The card appears after about 15 seconds. Closing the popup does not stop the analysis.
+6. Next time you open the popup on a page you already analyzed, the card shows up right away ("之前分析過（沒有花錢）"), with no button press and no cost. The popup asks the local service `GET /v1/jobs/lookup?url=…`, which only reads saved results and never calls Claude.
 
 What the card shows:
 
 - **Title / company** — extracted from the page by the model ("（沒抽到公司）" when no company was found).
 - **Fit (%)** — share of required conditions you meet: have = 1, partial = 0.5, missing = 0. "A or B" counts as one condition.
+- **Rank** — "在你收藏的 N 份裡排第 K": where this posting ranks by fit among your collected postings. Ranking uses only saved results and never calls Claude. Postings without a saved result for your current `profile.yaml` (for example after you renamed a skill) are left out and counted separately ("另有 M 份要重新分析"); press the button on those pages to analyze them again.
 - **必備條件 (required)** — how many required conditions are have / partial / missing.
-- **最該補的必備技能 (top gaps)** — up to 5 required skills that are missing or only partial, in priority order (computed in code).
+- **最該補的必備技能 (top gaps)** — up to 5 required skills that are missing or only partial, in priority order (computed in code). Each one is marked （缺） missing or （部分） partial.
 - **會但沒有作品證據 (no evidence)** — skills you listed but cannot yet prove with a project in `profile.yaml`.
-- **Footer** — the collected job id (new or already collected), what this press cost, and how long it took.
+- **Footer** — the collected job id (new or already collected), the date it was collected, what this press cost, and how long it took.
 
 Privacy and security:
 
 - The service binds to `127.0.0.1` only, so other computers on the network cannot reach it.
 - Every request needs the token (`X-Token` header), and only the Chrome extension origin is accepted, so other web pages open in your browser cannot call it.
-- The extension uses `activeTab`: it can read a page only when you press the button, and only that tab. It sends nothing anywhere except `127.0.0.1:8765`.
+- The extension uses `activeTab`: it can read a page only when you click its icon, and only that tab. Opening the popup sends only the tab's address (not the page text) to check for a saved card; the page text is read only when you press the button. It sends nothing anywhere except `127.0.0.1:8765`.
 - Collected postings are not written to `trajectories/` (no run traces).
 - `collected/` and `cache/` are git-ignored.
 
-Cost: a new posting costs about **US$0.002–0.004** (extract + match). Pressing the button again on the same page costs $0 (both steps are cached).
+Cost: a new posting costs about **US$0.002–0.004** (extract + match). Pressing the button again on the same page costs $0 (both steps are cached). Opening the popup on an analyzed page and ranking always cost $0.
 
 ## How it works
 

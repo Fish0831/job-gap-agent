@@ -1,7 +1,8 @@
 """入口共用的流程：
 - analyze_resume：一次完整的履歷分析（履歷檔案 → 技能草稿 → 和多份職缺平行比對）
 - import_job：收一份職缺（Chrome 按鈕 → 存進 collected/ → 拆解）
-- analyze_job：import_job ＋ 和 profile 比對 → 卡片（JobCard）
+- analyze_job：import_job ＋ 和 profile 比對 → 卡片（JobCard，含在收藏裡排第幾）
+- lookup：這個網址分析過嗎；有就只讀快取組出卡片（不呼叫 Claude）
 
 為什麼抽成獨立的檔案：公開網頁 demo（app.py）和之後的本機 API（api/）要跑同一份流程
 （docs/design-local-agent.md L1：一個引擎、兩個入口）。流程放這裡，兩個入口只負責各自的「外殼」：
@@ -12,18 +13,22 @@
 怎麼把錯誤告訴使用者（網頁的紅字、API 的錯誤碼）是入口的事。
 """
 
+import logging
 import threading
 import time
 from pathlib import Path
 from typing import Callable
 
+from pydantic import ValidationError
+
 from job_agent import collected
 from job_agent.anyof import best, conditions
 from job_agent.dto import ImportResult, JobCard
 from job_agent.extract import cache_path, extract_requirements
-from job_agent.market import Run, job_fit
-from job_agent.match import match
-from job_agent.normalize import short_company
+from job_agent.llm import model_for
+from job_agent.market import Run, job_fit, rank_jobs
+from job_agent.match import NotCached, match
+from job_agent.normalize import load_synonyms, short_company
 from job_agent.pagetext import clean_page_text
 from job_agent.pipeline import analyze
 from job_agent.report import TOP_N, gaps
@@ -40,6 +45,8 @@ MATCH_CACHE_DIR = Path("cache") / "match"
 # 只擋同一個程式裡的執行緒：本機服務只會開一個（python -m api），不需要跨程式的檔案鎖。
 _collect_lock = threading.Lock()
 
+log = logging.getLogger(__name__)
+
 
 class NotJobPage(Exception):
     """這一頁不是職缺頁，沒有留下任何檔案。
@@ -51,6 +58,23 @@ class NotJobPage(Exception):
     """
 
     REASONS = ("site_root", "no_requirements")
+
+    def __init__(self, reason: str):
+        if reason not in self.REASONS:
+            raise ValueError(f"unknown reason: {reason!r}")
+        super().__init__(reason)
+        self.reason = reason
+
+
+class NotFound(Exception):
+    """lookup 找不到可以直接顯示的卡片（不是錯誤：使用者按按鈕就會分析）。
+
+    reason 只會是兩個固定代號之一（和 NotJobPage 一樣，入口依代號決定怎麼告訴使用者）：
+    - "not_collected"：這個網址沒收過
+    - "not_analyzed"：收過，但拆解或比對沒有快取（上次分析失敗，或 profile 改了技能名稱）
+    """
+
+    REASONS = ("not_collected", "not_analyzed")
 
     def __init__(self, reason: str):
         if reason not in self.REASONS:
@@ -175,8 +199,90 @@ def no_evidence(results: list[MatchResult]) -> list[str]:
     return [m.skill for m in results if m.required and lacks(m)] + [m.skill for m in results if not m.required and lacks(m)]
 
 
+def _card(run: Run, *, already_collected: bool, cached: bool, match_cached: bool, cost_usd: float,
+          seconds: float, ranking: tuple[int, int, int]) -> JobCard:
+    """組卡片：analyze_job 和 lookup 共用 → 卡片欄位的算法只寫一次，兩個入口顯示的一定一樣。
+
+    只有「這次怎麼來的」由呼叫端給（收過沒、有沒有讀快取、花多少、花多久、排名）；其他全部從 run 和收藏檔算。
+    url、字數、收集日期以收藏檔為準（同網址第二次收 → 是第一次存的那份），和 import_job 一樣。
+    """
+    meta, body = collected.load(run.job_id)
+    top = [m for m in gaps(run.results) if m.required][:TOP_N]
+    rank, n_ranked, n_collected = ranking
+    return JobCard(
+        job_id=run.job_id,
+        title=run.job.title,
+        company=short_company(run.job.company),
+        url=meta.get("url", ""),
+        already_collected=already_collected,
+        cached=cached,
+        text_chars=len(body),
+        n_requirements=len(run.job.requirements),
+        required=[r.skill for r in run.job.requirements if r.required],
+        preferred=[r.skill for r in run.job.requirements if not r.required],
+        cost_usd=round(cost_usd, 6),
+        seconds=round(seconds, 2),
+        match_cached=match_cached,
+        fit=job_fit(run).fit,
+        required_counts=required_counts(run.results),
+        top_gaps=[m.skill for m in top],
+        top_gap_status=[m.status for m in top],   # gaps() 不含 have → 只會是 missing／partial
+        no_evidence=no_evidence(run.results),
+        collected=meta.get("collected", ""),
+        rank=rank,
+        n_ranked=n_ranked,
+        n_collected=n_collected,
+    )
+
+
+def _cached_run(job_id: str, profile: Profile, synonyms: dict[str, str]) -> Run | None:
+    """只用快取讀一份收藏的比對結果；少了任何一個快取 → None。絕不呼叫 Claude（排名、lookup 用）。
+
+    - 拆解：先檢查快取檔存在才呼叫 extract_requirements。不能直接呼叫它：快取沒有時它會真的拆解（花錢）。
+      檢查和讀取在 _collect_lock 裡做：import_job 刪 0 個技能的收藏時（同一把鎖）是先刪快取、再刪收藏檔，
+      不鎖的話可能剛好「檢查時還在、讀的時候已刪」→ extract_requirements 改成去呼叫 Claude。鎖只包住讀小檔（毫秒級）。
+    - 比對：offline=True，快取沒有 → NotCached → None（例如 profile 改了技能名稱，舊職缺要重新分析）。
+    - 快取檔壞掉（ValidationError、ValueError、OSError）→ 記 warning、回 None：一份壞檔不該讓整個排名失敗。
+      log 只記編號和錯誤種類，不記錯誤訊息（pydantic 的訊息會引用快取內容，可能有職缺原文片段）。
+    """
+    path = collected.job_path(job_id)
+    try:
+        with _collect_lock:
+            if not cache_path(path, model_for("extract")).exists():
+                return None
+            job, _ = extract_requirements(path, client=None, save_trajectory=False)
+        results, _ = match(job, profile, None, synonyms=synonyms, cache_dir=MATCH_CACHE_DIR,
+                           offline=True, save_trajectory=False)
+    except NotCached:
+        return None
+    except (ValidationError, ValueError, OSError) as e:
+        log.warning("skipped %s in ranking: cache unreadable (%s)", job_id, type(e).__name__)
+        return None
+    return Run(job_id, job, results)
+
+
+def _ranking(current: Run, profile: Profile, synonyms: dict[str, str] | None = None) -> tuple[int, int, int]:
+    """這一份在收藏裡排第幾 → (rank, n_ranked, n_collected)。
+
+    目前這份用傳進來的 run（剛比對完，或 lookup 讀的），其他份只用快取（_cached_run）：
+    排名絕不呼叫 Claude。沒有快取的那幾份不排，也不「順便補分析」——按一下按鈕不該花掉其他職缺的錢。
+    排法交給 market.rank_jobs（和市場報告同一套規則；同分時依編號，結果固定）。
+    synonyms 只讀一次再傳給每一份（收藏可能幾百份，不要每份都讀一次 yaml）。
+    """
+    synonyms = load_synonyms() if synonyms is None else synonyms
+    entries = collected.list_all()
+    runs = [current]
+    for job_id, _ in entries:
+        if job_id != current.job_id:
+            run = _cached_run(job_id, profile, synonyms)
+            if run is not None:
+                runs.append(run)
+    rank = next(i for i, f in enumerate(rank_jobs(runs), 1) if f.job_id == current.job_id)
+    return rank, len(runs), len(entries)
+
+
 def analyze_job(url: str, page_title: str, text: str, profile: Profile, client=None) -> JobCard:
-    """收一份職缺（import_job：存檔＋拆解）→ 和 profile 比對 → 卡片。流程見 docs/design-local-agent.md 3.2。
+    """收一份職缺（import_job：存檔＋拆解）→ 和 profile 比對 → 在收藏裡排名 → 卡片。流程見 docs/design-local-agent.md 3.2。
 
     - import_job 用模組裡的名稱呼叫：測試會 monkeypatch service.import_job 模擬失敗。
     - 拆解結果再讀一次 extract_requirements：import_job 只回卡片要的欄位，不回 JobRequirements；
@@ -185,22 +291,49 @@ def analyze_job(url: str, page_title: str, text: str, profile: Profile, client=N
     - 比對不存執行軌跡：user 裡有職缺原文片段（original_text），和拆解不存軌跡的理由一樣。
     - 比對失敗（LLMError、APIError、ValidationError）原樣往外丟：收藏檔和拆解快取都已經在了，
       再按一次 → 拆解讀快取、只重做比對。
+    - 排名（_ranking）只讀其他收藏的快取，不花錢。
     """
     start = time.perf_counter()
     imported = import_job(url, page_title, text, client=client)
     job, extract_stats = extract_requirements(collected.job_path(imported.job_id), client=client, save_trajectory=False)
     results, match_stats = match(job, profile, client, cache_dir=MATCH_CACHE_DIR, save_trajectory=False)
+    run = Run(imported.job_id, job, results)
+    ranking = _ranking(run, profile)
+    return _card(
+        run,
+        already_collected=imported.already_collected,
+        cached=imported.cached,
+        match_cached=match_stats["cached"],
+        cost_usd=imported.cost_usd + extract_stats["cost_usd"] + match_stats["cost_usd"],
+        seconds=time.perf_counter() - start,
+        ranking=ranking,
+    )
 
-    fit = job_fit(Run(imported.job_id, job, results))
-    card = {
-        **imported.model_dump(),
-        "company": short_company(imported.company),
-        "cost_usd": round(imported.cost_usd + extract_stats["cost_usd"] + match_stats["cost_usd"], 6),
-        "seconds": round(time.perf_counter() - start, 2),
-        "match_cached": match_stats["cached"],
-        "fit": fit.fit,
-        "required_counts": required_counts(results),
-        "top_gaps": [m.skill for m in gaps(results) if m.required][:TOP_N],
-        "no_evidence": no_evidence(results),
-    }
-    return JobCard(**card)
+
+def lookup(url: str, profile: Profile) -> JobCard:
+    """這個網址分析過嗎：有就只讀快取組出卡片（小視窗打開時自動查，0 元）。
+
+    不收 client 參數：從頭到尾不能呼叫 Claude，連「快取沒有就順便補分析」都不做——
+    只是打開小視窗不該花錢；要分析由使用者按按鈕（analyze_job）。
+    - 沒收過 → NotFound("not_collected")
+    - 收過但拆解或比對沒有快取（上次失敗、profile 改了技能名稱）→ NotFound("not_analyzed")
+    「拆解 0 個技能」的頁面不會走到這裡：import_job 已經把它的收藏檔刪了 → 算 not_collected。
+    """
+    start = time.perf_counter()
+    job_id = collected.find_by_url(url)
+    if job_id is None:
+        raise NotFound("not_collected")
+    synonyms = load_synonyms()   # 這一份和排名共用同一份同義詞表
+    run = _cached_run(job_id, profile, synonyms)
+    if run is None:
+        raise NotFound("not_analyzed")
+    ranking = _ranking(run, profile, synonyms)
+    return _card(
+        run,
+        already_collected=True,
+        cached=True,
+        match_cached=True,
+        cost_usd=0.0,
+        seconds=time.perf_counter() - start,
+        ranking=ranking,
+    )

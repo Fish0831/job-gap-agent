@@ -18,6 +18,7 @@ API = "http://127.0.0.1:8765"
 CARD_FIELDS = [
     "fit", "required_counts", "top_gaps", "no_evidence", "already_collected",
     "job_id", "cost_usd", "seconds", "title", "company",
+    "rank", "n_ranked", "n_collected", "collected", "top_gap_status",
 ]
 
 
@@ -68,3 +69,19 @@ def test_card_fields_exist_in_jobcard_and_popup():
     for field in CARD_FIELDS:
         assert field in JobCard.model_fields, f"JobCard 沒有 {field}"
         assert re.search(rf"\b{field}\b", js), f"popup.js 沒用到 {field}"
+
+
+def test_popup_looks_up_current_page_on_open():
+    """打開小視窗就用網址查「分析過嗎」→ 分析過的頁面直接顯示卡片，不用再按。"""
+    js = read("popup.js")
+    assert "/v1/jobs/lookup" in js
+    assert "encodeURIComponent(url)" in js            # 網址當成 query 參數要編碼（裡面可能有 ? & #）
+
+
+def test_popup_lookup_other_errors_have_hint():
+    """lookup 收到 401／404／409 以外的狀態碼（含回應不是 JSON）→ 一行灰字提示，告訴使用者可以直接按按鈕。"""
+    assert "自動查詢失敗" in read("popup.js")
+
+
+def test_manifest_version():
+    assert json.loads(read("manifest.json"))["version"] == "0.3.0"

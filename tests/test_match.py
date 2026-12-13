@@ -195,3 +195,49 @@ def test_save_trajectory_false_writes_no_trajectory(tmp_path, monkeypatch, fake)
     match(CACHE_JOB, small_profile(), client, synonyms={}, cache_dir=tmp_path / "m", save_trajectory=False)
     assert client.calls == 1
     assert not (tmp_path / "trajectories").exists()
+
+
+# ===== 只讀快取（offline=True）：排名、lookup 用，絕不呼叫 Claude =====
+
+def test_offline_cache_hit_same_as_online_without_calling(tmp_path, monkeypatch, fake):
+    monkeypatch.chdir(tmp_path)
+    cache = tmp_path / "m"
+    online, _ = match(CACHE_JOB, small_profile(), fake(SAME_DOCKER), synonyms={}, cache_dir=cache)
+
+    client = fake(SAME_DOCKER)
+    offline, stats = match(CACHE_JOB, small_profile(), client, synonyms={}, cache_dir=cache, offline=True)
+    assert client.calls == 0
+    assert stats["cached"] is True and stats["llm_called"] is False and stats["cost_usd"] == 0
+    assert offline == online
+
+
+def test_offline_cache_miss_raises_without_calling_or_writing(tmp_path, monkeypatch, fake):
+    from job_agent.match import NotCached
+
+    monkeypatch.chdir(tmp_path)
+    cache = tmp_path / "m"
+    client = fake(SAME_DOCKER)
+    with pytest.raises(NotCached):
+        match(CACHE_JOB, small_profile(), client, synonyms={}, cache_dir=cache, offline=True)
+    assert client.calls == 0
+    assert not cache.exists()                                      # 沒有產生快取檔
+    assert files_under(tmp_path) == []                             # 也沒有軌跡
+
+
+def test_offline_all_exact_returns_normally(tmp_path, fake):
+    """全部名稱對上 → 根本不用問模型 → offline 也照常回傳（不需要快取）。"""
+    cache = tmp_path / "m"
+    client = fake(SAME_DOCKER)
+    results, stats = match(job(req("Python"), req("Docker")), small_profile(), client, synonyms={},
+                           cache_dir=cache, offline=True)
+    assert client.calls == 0 and stats["cached"] is True
+    assert [m.status for m in results] == ["have", "partial"]
+    assert not cache.exists()
+
+
+@pytest.mark.parametrize("the_job", [CACHE_JOB, job(req("Python"))])   # 要問模型的、全部名稱對上的都一樣報錯
+def test_offline_without_cache_dir_is_value_error(fake, the_job):
+    client = fake(SAME_DOCKER)
+    with pytest.raises(ValueError):
+        match(the_job, small_profile(), client, synonyms={}, offline=True)
+    assert client.calls == 0

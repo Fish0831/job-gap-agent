@@ -34,12 +34,20 @@ class JobCard(ImportResult):
     繼承 ImportResult：原有欄位意思不變（舊的擴充功能照樣能顯示），只有三個不同：
     - company：顯示用名稱（normalize.short_company 去掉「股份有限公司」），原始名稱不另外放
     - cost_usd：這次請求的總花費（拆解＋比對）；兩步都讀快取 → 0
-    - seconds：從 service.analyze_job 開始算（包含比對）
-    還沒做：rank、n_collected（W2-3）、languages（W3）。
+    - seconds：從 service.analyze_job（或 service.lookup）開始算（包含比對和排名）
+    還沒做：languages（W3）。
     """
 
     match_cached: bool               # True = 這次比對沒呼叫 Claude（讀快取，或全部名稱對上不用問）
     fit: float                       # 0–1：market.job_fit(run).fit
     required_counts: dict[str, int]  # {"have": .., "partial": .., "missing": ..}；「A 或 B」一組算一個，加起來 = job_fit 的 n_required
     top_gaps: list[str]              # 必備缺口前 5 個技能名稱（report.gaps 的順序）
+    # top_gaps 每一項是「缺」還是「部分」：同順序、同長度，值是 "missing" 或 "partial"。
+    # 用平行清單、不把 top_gaps 改成物件：top_gaps 的格式不變，舊的擴充功能和測試照樣能讀。
+    top_gap_status: list[str]
     no_evidence: list[str]           # 同一個技能、只差作品證據的「部分」：必備在前、加分在後（之後的技能面試檢查從這裡挑）
+    collected: str                   # 收藏檔檔頭的 collected:（收集日期，例如 2026-12-10）；沒有就空字串
+    # 在收藏裡排第幾（market.rank_jobs，1 起算）。只用已經有快取的職缺排：排名絕不呼叫 Claude。
+    rank: int
+    n_ranked: int                    # 參與排名的份數（含這一份）
+    n_collected: int                 # 收藏總數；比 n_ranked 多的那幾份沒有快取（例如 profile 改了技能名稱），要重新分析

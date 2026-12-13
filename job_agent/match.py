@@ -7,6 +7,7 @@ C. 語意對應（LLM）     剩下的一次丟給 Claude：對應到哪個 prof
 D. 檢查＋決定狀態（程式）LLM 給的技能名稱要真的存在；evidence 和 level 從 profile 複製
 
 快取（可選，cache_dir）：只快取 C 段 LLM 的回答。A、B、D 段是程式，每次重算，不用快取。
+只讀快取（offline=True）：C 段快取沒有就丟 NotCached，不呼叫 Claude（收藏排名、lookup 用，見 service.py）。
 """
 
 import hashlib
@@ -25,6 +26,14 @@ from job_agent.normalize import canonical, drop_soft, key, load_synonyms, unify
 from job_agent.schemas import JobRequirements, MatchResult, Profile, ProfileSkill, Requirement
 
 Relation = Literal["same", "related", "none"]
+
+
+class NotCached(Exception):
+    """offline=True 時要問模型、但快取裡沒有這個問題的答案。
+
+    用例外而不是回傳 None：呼叫端（排名、lookup）一定要處理「沒有答案」這件事，
+    忘了處理會直接失敗，而不是默默拿到一份不完整的比對結果。訊息不放職缺內容。
+    """
 
 
 # ===== C 段給 LLM 用的格式 =====
@@ -141,10 +150,19 @@ def _write_atomic(path: Path, text: str) -> None:
         raise
 
 
+def _check_offline(offline: bool, cache_dir: Path | None) -> None:
+    """offline 沒有快取資料夾就沒有東西可以讀 → 一定是呼叫端寫錯，直接報錯，不要默默當成「快取沒有」。"""
+    if offline and cache_dir is None:
+        raise ValueError("offline=True needs cache_dir (there is no cache to read)")
+
+
 def semantic_map(unmatched: list[Requirement], profile: Profile, client=None, model: str | None = None,
-                 cache_dir: Path | None = None, save_trajectory: bool = True) -> tuple[MappingResult, dict]:
+                 cache_dir: Path | None = None, save_trajectory: bool = True,
+                 offline: bool = False) -> tuple[MappingResult, dict]:
     """cache_dir：給了才用快取（收藏職缺用）；不給 → 每次真的呼叫（pipeline、評估、CLI：穩定度評估要量的就是每次呼叫的差異）。
-    save_trajectory 原樣交給 call_structured：不送給模型 → 不算進指紋。"""
+    save_trajectory 原樣交給 call_structured：不送給模型 → 不算進指紋。
+    offline=True：只讀快取；沒有 → NotCached，不呼叫 Claude（排名、lookup 一定不能花錢）。"""
+    _check_offline(offline, cache_dir)
     model = model or model_for("match")
     user = build_user(unmatched, profile)
     cache = cache_path(cache_dir, model, user) if cache_dir is not None else None
@@ -152,6 +170,8 @@ def semantic_map(unmatched: list[Requirement], profile: Profile, client=None, mo
         result = MappingResult.model_validate_json(cache.read_text(encoding="utf-8"))
         stats = {"model": model, "input_tokens": 0, "output_tokens": 0, "cost_usd": 0.0, "seconds": 0.0, "cached": True}
         return result, stats
+    if offline:
+        raise NotCached("match answer is not in the cache")
 
     result, stats = call_structured(
         system=SYSTEM,
@@ -188,11 +208,15 @@ def decide(req: Requirement, skill: ProfileSkill | None, how: str, reason: str) 
 
 def match(job: JobRequirements, profile: Profile, client=None, model: str | None = None,
           synonyms: dict[str, str] | None = None, cache_dir: Path | None = None,
-          save_trajectory: bool = True) -> tuple[list[MatchResult], dict]:
+          save_trajectory: bool = True, offline: bool = False) -> tuple[list[MatchResult], dict]:
     """model：比對用哪個模型；不給就照 MATCH_MODEL 設定（模型比較工具會指定）。
     synonyms：同義詞表；不給就讀 skill_synonyms.yaml。
-    cache_dir、save_trajectory：原樣交給 semantic_map（預設＝不快取、存軌跡，和以前一樣）。
+    cache_dir、save_trajectory、offline：原樣交給 semantic_map（預設＝不快取、存軌跡、可以呼叫，和以前一樣）。
+    offline=True：要問模型但快取沒有 → NotCached；全部名稱對上（不用問）→ 照常回傳。
     stats["cached"]：這次沒有呼叫 Claude（讀快取，或全部名稱對上根本不用問）→ 呼叫端判斷「這次沒花錢」只看這個。"""
+    # 在這裡就檢查（不等到 semantic_map）：全部名稱對上時不會走到 semantic_map，
+    # 寫錯的呼叫（offline 沒給 cache_dir）要不管哪份職缺都一樣報錯，才不會只在某些職缺才發現。
+    _check_offline(offline, cache_dir)
     synonyms = load_synonyms() if synonyms is None else synonyms
     reqs = normalize_groups(dedupe(unify(drop_soft(job.requirements), synonyms)))
     matched, unmatched = exact_match(reqs, profile, synonyms)
@@ -200,8 +224,8 @@ def match(job: JobRequirements, profile: Profile, client=None, model: str | None
     mappings: dict[str, SkillMapping] = {}
     stats = {"cost_usd": 0.0, "llm_called": False, "cached": True, "exact": len(matched), "semantic": len(unmatched)}
     if unmatched:  # 全部都對上就不花錢
-        result, llm_stats = semantic_map(unmatched, profile, client, model,
-                                         cache_dir=cache_dir, save_trajectory=save_trajectory)
+        result, llm_stats = semantic_map(unmatched, profile, client, model, cache_dir=cache_dir,
+                                         save_trajectory=save_trajectory, offline=offline)
         # llm_called 照字面：讀快取 = 沒有呼叫（cached 和 llm_called 不會同時是 True）
         stats.update(llm_stats, llm_called=not llm_stats["cached"])
         mappings = {key(m.requirement_skill): m for m in result.mappings}

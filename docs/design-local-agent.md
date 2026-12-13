@@ -229,7 +229,7 @@ spike 找到的問題，各用最便宜、最可靠的一層處理：
 |---|---|---|---|
 | `GET /healthz` | 服務活著嗎；有沒有 `profile.yaml` | 否 | W1 |
 | `POST /v1/jobs/import` | 收一頁 → 存檔 → 拆解 → 比對 → 回傳卡片 | 是（新職缺）／否（同網址） | W1 拆解、W2 比對 |
-| `GET /v1/jobs/lookup?url=` | 這個網址收過了嗎；有就回傳卡片（小視窗重開時用） | 否 | W2 |
+| `GET /v1/jobs/lookup?url=` | 這個網址分析過嗎（小視窗打開就自動查）：拆解和比對都有快取 → 卡片（含排名）；沒收過 → 404 `not_collected`；收過但拆解或比對沒有快取（上次失敗、profile 改了技能名稱）→ 404 `not_analyzed`。只讀快取，快取沒有也不補分析 | 否（0 元） | W2 |
 | `GET /v1/jobs` | 收藏清單（給本機網頁或除錯用） | 否 | W1，可以砍 |
 
 全部需要 `X-Token`；回應不含原文。
@@ -251,9 +251,10 @@ spike 找到的問題，各用最便宜、最可靠的一層處理：
 
 **花 12–15 秒怎麼辦：** spike 實測 12–15 秒。小視窗先顯示「分析中」。**小視窗被關掉時，伺服器照樣做完並存檔**（同步的 handler 在 thread pool 跑，連線斷了不會中斷），重新打開小視窗時用 `/v1/jobs/lookup` 拿結果。W2 實測確認這件事。
 
-### 3.3 卡片內容（`job_agent/dto.py`，W2-2）
+### 3.3 卡片內容（`job_agent/dto.py`，W2-2、W2-3）
 
 `JobCard` 繼承 W1 的 `ImportResult`：原有欄位意思不變（舊的擴充功能照樣能顯示），只有 `company`、`cost_usd`、`seconds` 的意思改了（見註解）。
+`import`（`service.analyze_job`）和 `lookup`（`service.lookup`）用同一個函式組卡片（`service._card`），兩邊顯示的欄位算法一樣。
 
 ```python
 class ImportResult(BaseModel):     # W1
@@ -270,19 +271,27 @@ class ImportResult(BaseModel):     # W1
     cost_usd: float
     seconds: float
 
-class JobCard(ImportResult):       # W2-2
+class JobCard(ImportResult):       # W2-2、W2-3
     # company：顯示用（normalize.short_company 去掉結尾的「股份有限公司」「有限公司」），原始名稱不另外放
-    # cost_usd：這次請求的總花費（拆解＋比對）；兩步都讀快取 → 0
-    # seconds：從 service.analyze_job 開始算
+    # cost_usd：這次請求的總花費（拆解＋比對）；兩步都讀快取 → 0；lookup 一定是 0
+    # seconds：從 service.analyze_job（或 service.lookup）開始算，包含比對和排名
     match_cached: bool               # True = 這次比對沒呼叫 Claude（讀快取，或全部名稱對上不用問）
     fit: float                       # 0–1，market.job_fit(run).fit
     required_counts: dict[str, int]  # {"have": 9, "partial": 4, "missing": 3}；「A 或 B」一組算一個，加起來 = n_required
     top_gaps: list[str]              # 必備缺口前 5 個（report.gaps 的順序）
+    top_gap_status: list[str]        # W2-3：和 top_gaps 同順序、同長度，"missing" 或 "partial"
+                                     # （平行清單，不把 top_gaps 改成物件：舊的擴充功能照樣能讀）
     no_evidence: list[str]           # 「部分」裡同一個技能（name／same）但沒有作品證據的：必備在前、加分在後
                                      # （之後的技能面試檢查從這裡挑）
+    collected: str                   # W2-3：收藏檔檔頭的收集日期（2026-12-10）；沒有就空字串
+    rank: int                        # W2-3：在收藏裡排第幾（market.rank_jobs，1 起算）
+    n_ranked: int                    # W2-3：參與排名的份數（含這一份）
+    n_collected: int                 # W2-3：收藏總數；比 n_ranked 多 → 那幾份沒有快取，要重新分析
 ```
 
-還沒做：`rank`、`n_collected`（在收藏裡排第幾，W2-3）、`languages`（語言要求，W3）；`collected`（收集日期）在 `GET /v1/jobs` 有，卡片先不放，W2-3 做 lookup 時加入。
+**排名只用快取（W2-3）：** 目前這份用剛比對完（或 lookup 讀到）的結果，其他收藏只讀拆解快取＋比對快取（`match(..., offline=True)`，快取沒有就丟 `NotCached`），**絕不呼叫 Claude**，也不順便補分析。拆解快取檔不存在、比對快取對不上（例如 profile 改了技能名稱）、快取檔壞掉 → 那份不排（壞檔記 warning），所以卡片同時給 `n_ranked` 和 `n_collected`。
+
+還沒做：`languages`（語言要求，W3）。
 
 ### 3.4 錯誤
 
@@ -347,27 +356,29 @@ class JobCard(ImportResult):       # W2-2
 
 ## 7. 時程
 
-前提：每週 6–8 小時。每週列「必做」「做完能 demo 什麼」「可以砍」。
+前提：每天約 1–1.5 小時（12/10 重估）。
 
-| 週 | 日期 | 必做 | 做完能 demo 什麼 | 可以砍 |
-|---|---|---|---|---|
-| W1（D1） | 12/7（一）–12/13（日） | 設計定稿、`CLAUDE.md`；`service.py`（`app.py` 改呼叫它，**行為不變**）；`collected.py`；`clean_page_text`；`api/`：`healthz`、`import`（存檔＋拆解，還不比對）；測試 | spike 的擴充功能改指向新 API，按一下 → 拆解結果；再按一次 → `cached: true` | `GET /v1/jobs` |
-| W2（D1.5） | 12/14（一）–12/19（六） | `import` 加比對（讀 `profile.yaml`、比對快取）、`JobCard`、`lookup`；`extension/` 從 spike 搬進 main，顯示卡片；公司去字尾；README「本機版」一節；測 1 份非 104 頁面 | 在 104 按一下 → 15 秒後看到適合度、排名、缺口；關掉小視窗再打開還在 | 職稱去代碼、非 104 頁面 |
-| — | 12/20–12/25 | 不排工作 | | |
-| W3 | 12/26（六）–1/3（日） | `local_app.py`（profile、收藏清單、整體報告、單份報告）；`ui.py`；語言要求另外列＋拆解規則一起改（只拆主要職缺、any_of 漏標、28 號加分段落）→ **先量再改**，重拆 30 份約 US$0.06；CI `test` job；design.md v0.7；tag `v2.0`；1/3 回顧 | 本機網頁看「我收藏的 N 份職缺」的 Top 5 和共同缺口 | 跟市場比、CI |
-| J1 | 1/4（一）–1/10（日） | 方案 B 降翻轉率（每個技能只問一次、投票 3 次）；S1 和 12/3 基準比；G4 重標「技能上夠不夠格」 | 一張表：翻轉率、Top 5 重疊、適合度跳動，前後比較 | G4 重標 |
-| J2 | 1/11（一）–1/17（日） | `tools.py`（4 個工具，加 `scope`）；`llm.call_tools`；指令列試用 | 終端機直接呼叫 `what_if RAG` | 指令列介面 |
-| J3 | 1/18（一）–1/24（日） | `agent.py` 的 `run_turn`；上限和停止條件；本機網頁的對話頁 | 本機網頁問「我收藏的職缺裡哪 3 份最適合我」，看到它查了什麼 | 多輪對話 |
-| J4 | 1/25（一）–1/31（日） | 評估集 15–20 題；README、demo GIF；1/31 回顧 | 一張表：選對工具的比例、引用正確率、每題費用 | Sonnet 比較 |
-| F1–F2 | 2 月前半 | Docker（Dockerfile、`docker compose`）；雲端版（Cloud Run、擴充功能接雲端 API）；自動部署（L6） | 不用裝 Python：裝擴充功能就能按按鈕 | 自動部署 |
-| F3–F4 | 2 月後半 | 技能面試檢查（取代 `design-feb.md` 的訪談 agent，合併 Fable 任務 ④） | 挑一個「沒有作品證據」的技能，回答 3 題，看到分數和建議 | |
-| 3 月以後 | | 選公司比對（`companies.yaml`）；一鍵安裝（`uv tool install`）；學習資源推薦 | | |
+12/10 重估：W1、W2 的開發比原本預估快，整個時程往前移。
 
-**2 月的排法是草案：** 1/31 回顧時依 1 月實際進度再定（春節連假 2/4–2/10）。
+| 階段 | 內容 | 原本 | 新預估（12/10 重估） |
+|---|---|---|---|
+| W2 | 比對、擴充功能、排名、lookup | 12/14–12/19 | 12/10–12/13 |
+| W3 | 本機網頁、語言要求＋拆解規則（先量再改）、CI、tag v2.0 | 12/26–1/3 | 12/14–12/19 |
+| 休息 | | 12/20–12/25 | 12/20–12/25 |
+| J1 | 方案 B 降翻轉率、G4 重標 | 1/4–1/10 | 12/26–1/3 |
+| J2–J4 | agent（工具、對話、評估集）、README、demo GIF | 1/11–1/31 | 1/4–1/17 |
+| 第一個完整版 | 本機版＋agent | 1/31 | 約 1/17 |
+| F1–F2 | Docker、Cloud Run 雲端版 | 2 月前半 | 1/18–1/31 |
+| F3–F4 | 技能面試檢查 | 2 月後半 | 2 月前半（春節 2/4–2/10） |
+| 之後 | 選公司比對、一鍵安裝、學習資源推薦 | 3 月以後 | 2 月底起 |
+
+只提早約 2 週而不是照開發速度等比例，因為後面卡在只有使用者能做的事（標註、評估題、手動測試）、先量再改、agent 要反覆試。
+
+**F 階段以後是草案：** 第一個完整版（約 1/17）回顧時依實際進度再定（春節連假 2/4–2/10）。
 
 **風險最高的兩週：**
-- **W2（擴充功能＋比對＋快取）：** 第一次把「按鈕 → 卡片」整條串起來，小視窗關掉的行為、等待時間都要實測。對策：W1 先把 API 和快取做穩，W2 第一天就用真的 104 頁面跑。
-- **J3（agent loop）：** 同原設計，模型怎麼選工具要跑了才知道。
+- **W2（12/10–12/13，擴充功能＋比對＋快取）：** 第一次把「按鈕 → 卡片」整條串起來，小視窗關掉的行為、等待時間都要實測。對策：W1 先把 API 和快取做穩，W2 第一天就用真的 104 頁面跑。
+- **J2–J4 的 agent loop（1/4–1/17）：** 同原設計，模型怎麼選工具要跑了才知道。
 
 **落後時依序砍：** 職稱去代碼 → 非 104 頁面 → 跟市場比 → CI → G4 重標 → 多輪對話。**不能砍：** token 和來源檢查、同網址不重拆、`service.py` 行為不變、先量再改。
 

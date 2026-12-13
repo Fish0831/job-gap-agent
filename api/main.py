@@ -1,7 +1,8 @@
 """本機服務（FastAPI）：Chrome 按鈕 → 這裡 → job_agent.service。
 
 這裡只是外殼（docs/design-local-agent.md L1：一個引擎、兩個入口）：
-檢查請求（token、來源、長度）、讀 profile.yaml、把錯誤轉成狀態碼；收職缺＋比對的流程在 service.analyze_job。
+檢查請求（token、來源、長度）、讀 profile.yaml、把錯誤轉成狀態碼；收職缺＋比對的流程在 service.analyze_job，
+「分析過嗎」在 service.lookup。
 依賴方向只有 api → job_agent，job_agent/ 不 import 這裡的任何東西。
 """
 
@@ -11,7 +12,7 @@ from pathlib import Path
 
 import yaml
 from anthropic import APIError
-from fastapi import APIRouter, Depends, FastAPI, HTTPException
+from fastapi import APIRouter, Depends, FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field, ValidationError
 
@@ -31,6 +32,17 @@ NOT_JOB_PAGE_DETAIL = {
     "site_root": "this looks like a site's home page, not a job posting; open a job page and press again",
     "no_requirements": "no job requirements found on this page; is it a job posting? nothing was saved",
 }
+
+# lookup 找不到卡片時的回應：固定的句子，不帶網址以外的內容（這裡連網址都不帶）；告訴使用者按按鈕就會分析。
+NOT_FOUND_DETAIL = {
+    "not_collected": "this page is not in your collection yet; press the button to analyze it",
+    "not_analyzed": "this page was collected but has no saved analysis for the current profile; "
+                    "press the button to analyze it",
+}
+
+# 網址的規則和 ImportJobIn.url 一樣（只收 http(s)、最長 2000）：兩個端點收的是同一種東西（分頁網址）。
+URL_PATTERN = r"^(?i:https?)://"
+URL_MAX = 2000
 
 log = logging.getLogger(__name__)
 
@@ -61,7 +73,7 @@ def get_profile() -> Profile:
 class ImportJobIn(BaseModel):
     # 只收 http(s)：擴充功能送的是分頁網址。擋掉空字串（所有空網址會被當成同一份職缺）、
     # chrome://、file://、javascript: 這種不是職缺頁的東西。開頭不分大小寫（網址的 scheme 本來就不分）。
-    url: str = Field(max_length=2000, pattern=r"^(?i:https?)://")
+    url: str = Field(max_length=URL_MAX, pattern=URL_PATTERN)
     title: str = Field(default="", max_length=500)   # 分頁標題：存進檔頭參考，不送給模型
     text: str                                         # document.body.innerText
 
@@ -103,6 +115,21 @@ def import_job(job_in: ImportJobIn, client=Depends(get_client), profile=Depends(
         raise HTTPException(
             502, f"analysis failed ({type(e).__name__}); the page is saved, press the button again to retry"
         )
+
+
+# 不使用 get_client：lookup 從頭到尾不能呼叫 Claude（service.lookup 也不收 client），只打開小視窗不該花錢。
+# 用 def 不用 async def：讀檔（收藏、快取）是同步 I/O，放到 thread pool 才不會卡住其他請求。
+@router.get("/v1/jobs/lookup")
+def lookup_job(
+    url: str = Query(max_length=URL_MAX, pattern=URL_PATTERN),
+    profile=Depends(get_profile),
+) -> JobCard:
+    """這個網址分析過嗎：有 → 卡片（0 元）；沒有 → 404。
+    404 不是錯誤：小視窗打開就自動查，大部分頁面都還沒分析過；擴充功能看到 404 就請使用者按按鈕。"""
+    try:
+        return service.lookup(url, profile)
+    except service.NotFound as e:
+        raise HTTPException(404, NOT_FOUND_DETAIL[e.reason])
 
 
 @router.get("/v1/jobs")

@@ -1,8 +1,10 @@
 // 「加入分析」小視窗：讀目前分頁 → 送到本機服務 → 顯示比對卡片（job_agent.dto.JobCard）。
+// 打開小視窗時先用網址查「分析過嗎」（GET /v1/jobs/lookup，0 元）：分析過就直接顯示卡片，不用再按。
 //
 // 安全上的三個選擇（面試會被問）：
-// 1. 權限用 activeTab，不用 <all_urls>：只有使用者按下按鈕的那一刻、只有那一個分頁能讀；
+// 1. 權限用 activeTab，不用 <all_urls>：只有使用者點擴充功能圖示的那一刻、只有那一個分頁能讀；
 //    平常擴充功能看不到任何網頁，安裝時 Chrome 也不會警告「可讀取所有網站資料」。
+//    打開小視窗時的 lookup 只讀分頁網址（點圖示時 activeTab 已經給了），不讀頁面文字；不用另外加 tabs 權限。
 // 2. 畫面一律用 createElement＋textContent：卡片上的職稱、公司、技能名稱都來自職缺原文（經過模型），
 //    當成純文字放進畫面 → 就算裡面藏了 <script> 或 <img onerror=...> 也只會顯示成字，不會被執行。
 // 3. 只連 127.0.0.1:8765：manifest 的 host_permissions 也只開這一個位址；頁面文字不會送到別的地方，
@@ -21,6 +23,7 @@ const tokenInput = document.getElementById("token");
 chrome.storage.local.get("token").then(({ token }) => {
   if (token) tokenInput.value = token;
   settings.open = !token;
+  if (token) lookupCurrentTab(token); // 沒有 token 不查：查了也只會 401
 });
 tokenInput.addEventListener("change", () => {
   chrome.storage.local.set({ token: tokenInput.value.trim() });
@@ -78,13 +81,26 @@ function renderCard(data) {
   bar.appendChild(fill);
   card.appendChild(bar);
 
+  // 在收藏裡排第幾：只用有快取的職缺排（伺服器不會為了排名花錢）→ 沒排進去的份數另外講，使用者才知道名次不是全部收藏的
+  let rankLine = `在你收藏的 ${data.n_ranked} 份裡排第 ${data.rank}`;
+  if (data.n_ranked < data.n_collected) {
+    rankLine += `（另有 ${data.n_collected - data.n_ranked} 份要重新分析）`;
+  }
+  card.appendChild(el("div", rankLine, "muted"));
+
   // 必備條件的三種狀態數量（「A 或 B」一組算一個，和 fit 的分母一致）
   const c = data.required_counts;
   card.appendChild(el("div", `必備條件：有 ${c.have}｜部分 ${c.partial}｜缺 ${c.missing}`, "section"));
 
-  // 最該補的必備技能：順序就是伺服器排好的優先順序，這裡不重排
+  // 最該補的必備技能：順序就是伺服器排好的優先順序，這裡不重排。
+  // 每一項標「缺」或「部分」（top_gap_status 和 top_gaps 同順序、同長度）：兩種要做的事不一樣（學新技能 vs 補作品）
   if (data.top_gaps.length) {
-    card.appendChild(listBlock("最該補的必備技能", data.top_gaps));
+    const GAP_LABEL = { missing: "缺", partial: "部分" };
+    const gapItems = data.top_gaps.map((skill, i) => {
+      const label = GAP_LABEL[data.top_gap_status?.[i]];
+      return label ? `${skill}（${label}）` : skill;
+    });
+    card.appendChild(listBlock("最該補的必備技能", gapItems));
   } else {
     card.appendChild(el("div", "最該補的必備技能：沒有必備缺口", "section"));
   }
@@ -94,10 +110,14 @@ function renderCard(data) {
     card.appendChild(listBlock("會但沒有作品證據", data.no_evidence));
   }
 
-  // 頁尾：收藏編號、這次花多少、花多久。0 元 → 明講是讀快取，使用者才知道再按一次不會多花錢。
+  // 頁尾：收藏編號、收集日期、這次花多少、花多久。0 元 → 明講是讀快取，使用者才知道再按一次不會多花錢。
+  // 收集日期：職缺可能已經下架，看日期才知道這張卡片是多久以前的
   const saved = data.already_collected ? `已收藏 ${data.job_id}` : `新收藏 ${data.job_id}`;
-  const cost = data.cost_usd === 0 ? "這次沒花錢（讀快取）" : `這次 US$${data.cost_usd.toFixed(4)}`;
-  card.appendChild(el("div", `${saved}｜${cost}｜${data.seconds.toFixed(1)} 秒`, "small footer"));
+  const parts = [saved];
+  if (data.collected) parts.push(`收藏於 ${data.collected}`);
+  parts.push(data.cost_usd === 0 ? "這次沒花錢（讀快取）" : `這次 US$${data.cost_usd.toFixed(4)}`);
+  parts.push(`${data.seconds.toFixed(1)} 秒`);
+  card.appendChild(el("div", parts.join("｜"), "small footer"));
 
   card.hidden = false;
 }
@@ -122,9 +142,51 @@ function showHttpError(status, data) {
   if (status === 401) settings.open = true; // 直接打開要改的地方
 }
 
+// ---- 打開小視窗：這頁分析過嗎（GET /v1/jobs/lookup，不花錢） ----
+
+// 使用者在 lookup 回來之前就按了按鈕 → lookup 的結果不要蓋掉按鈕那邊的畫面
+let pressed = false;
+
+async function lookupCurrentTab(token) {
+  let url;
+  try {
+    const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+    url = tab?.url;
+  } catch {
+    return;
+  }
+  // chrome://、檔案、新分頁這類不是 http(s) 的頁面不查：一定不在收藏裡，也不把這種網址送出去
+  if (!url || !/^https?:\/\//i.test(url)) return;
+
+  let response;
+  try {
+    response = await fetch(`${API}/v1/jobs/lookup?url=${encodeURIComponent(url)}`, {
+      headers: { "X-Token": token },
+    });
+  } catch {
+    if (!pressed) showStatus("連不上本機服務。有先執行 `python -m api` 嗎？", "error");
+    return;
+  }
+  if (pressed) return;
+
+  const data = await response.json().catch(() => null);
+  if (response.ok && data !== null) {
+    showStatus("之前分析過（沒有花錢）");
+    renderCard(data);
+  } else if (response.status === 401 || response.status === 409) {
+    showHttpError(response.status, data);
+  } else if (response.status !== 404) {
+    // 其他狀態碼（含 200 但回應不是 JSON）：一行灰字就好，不顯示 detail。
+    // 這是自動查詢，失敗不影響按按鈕；用紅字會讓人以為按鈕也壞了。按按鈕時會有完整的錯誤提示。
+    showStatus(`自動查詢失敗（狀態碼 ${response.status}），可以直接按『加入分析』`);
+  }
+  // 404（還沒收過／還沒分析過）是正常情況：狀態區維持「打開職缺頁，按『加入分析』。」，不用紅字。
+}
+
 // ---- 按下「加入分析」 ----
 
 button.addEventListener("click", async () => {
+  pressed = true;
   const token = tokenInput.value.trim();
   if (!token) {
     settings.open = true;

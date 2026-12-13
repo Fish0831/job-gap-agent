@@ -15,9 +15,11 @@ from anthropic import APIConnectionError
 from fastapi.testclient import TestClient
 
 from api import security
-from api.main import DOCS_ENV, MAX_CHARS, MIN_CHARS, app, create_app, get_client, get_profile
+from api.main import DOCS_ENV, MAX_CHARS, MIN_CHARS, NOT_FOUND_DETAIL, app, create_app, get_client, get_profile
 from api.security import load_token, server_token
-from job_agent import collected, service
+from job_agent import collected, llm, service
+from job_agent import extract as extract_module
+from job_agent import match as match_module
 from job_agent.llm import LLMError
 from job_agent.schemas import Profile
 
@@ -357,3 +359,89 @@ def test_match_failure_502_analysis_failed_and_file_kept(http, claude, monkeypat
     assert "機密職缺內容" not in r.text
     assert claude.calls == 1                                              # 拆解真的跑了
     assert [job_id for job_id, _ in collected.list_all()] == ["c001"]
+
+
+# ----- lookup（W2-3）：分析過就回傳卡片，0 元、不呼叫 Claude -----
+
+def forbid_claude(monkeypatch):
+    """lookup 不用 get_client（client 是 None）→ 萬一呼叫了，llm 會建真的 Anthropic。在那之前就擋下並讓測試失敗。
+    match.py、extract.py 各自 import 了 call_structured → 三個地方都要換。"""
+    def boom(**kwargs):
+        raise AssertionError("lookup 不能呼叫 Claude")
+
+    for module in (llm, match_module, extract_module):
+        monkeypatch.setattr(module, "call_structured", boom)
+
+
+@pytest.fixture
+def no_claude(monkeypatch):
+    forbid_claude(monkeypatch)
+
+
+def lookup(http, url=URL, headers=OK):
+    return http.get("/v1/jobs/lookup", params={"url": url}, headers=headers)
+
+
+def test_lookup_returns_card_without_calling_claude(http, claude, monkeypatch):
+    imported = post_job(http).json()
+    calls = claude.calls
+    forbid_claude(monkeypatch)                            # 收完才禁止（收的那一步要拆解）
+
+    r = lookup(http, url="https://www.104.com.tw/job/8abc1?jobsource=hotjob_chr")   # 追蹤參數不同也找得到
+    assert r.status_code == 200
+    body = r.json()
+    assert claude.calls == calls
+    assert body["cost_usd"] == 0 and body["already_collected"] is True and body["match_cached"] is True
+    volatile = {"already_collected", "cached", "match_cached", "cost_usd", "seconds"}
+    assert {k: v for k, v in body.items() if k not in volatile} == {k: v for k, v in imported.items() if k not in volatile}
+    assert TEXT.strip() not in r.text                                     # 回應不含原文
+
+
+def test_lookup_not_collected_404(http, claude, no_claude):
+    r = lookup(http)
+    assert r.status_code == 404
+    assert r.json()["detail"] == NOT_FOUND_DETAIL["not_collected"]
+    assert r.json()["detail"] == "this page is not in your collection yet; press the button to analyze it"
+
+
+def test_lookup_not_analyzed_404(http, claude, monkeypatch):
+    post_job(http)
+    # profile 改了：Docker 換名字 → 不再名稱對上，要問模型，但沒有這個問題的比對快取
+    renamed = Profile.model_validate({**PROFILE.model_dump(), "skills": [
+        PROFILE.skills[0].model_dump(), {"name": "Docker Engine", "level": "basic"}]})
+    app.dependency_overrides[get_profile] = lambda: renamed
+    forbid_claude(monkeypatch)
+
+    r = lookup(http)
+    assert r.status_code == 404
+    assert r.json()["detail"] == (
+        "this page was collected but has no saved analysis for the current profile; press the button to analyze it")
+    assert claude.calls == 1                                              # 只有收的時候拆解那一次
+
+
+def test_lookup_no_profile_409(http, claude, no_claude):
+    del app.dependency_overrides[get_profile]                            # tmp 裡沒有 profile.yaml
+    r = lookup(http)
+    assert r.status_code == 409
+
+
+@pytest.mark.parametrize("headers", [{}, {"X-Token": "wrong"}])
+def test_lookup_needs_token_401(http, claude, no_claude, headers):
+    assert lookup(http, headers=headers).status_code == 401
+
+
+@pytest.mark.parametrize("url", ["", "www.104.com.tw/job/8abc1", "chrome://extensions", "file:///C:/job.html",
+                                 "javascript:alert(1)", "https://" + "x" * (2001 - 8)])
+def test_lookup_url_must_be_http_or_https_422(http, claude, no_claude, url):
+    assert lookup(http, url=url).status_code == 422
+
+
+def test_lookup_url_required_422(http, claude, no_claude):
+    assert http.get("/v1/jobs/lookup", headers=OK).status_code == 422
+
+
+def test_import_response_has_rank_and_new_fields(http, claude):
+    body = post_job(http).json()
+    assert (body["rank"], body["n_ranked"], body["n_collected"]) == (1, 1, 1)
+    assert body["collected"] == date.today().isoformat()
+    assert body["top_gaps"] == [] and body["top_gap_status"] == []

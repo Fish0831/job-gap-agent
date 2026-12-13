@@ -7,12 +7,14 @@
 比對那一步用真的 pipeline.analyze＋FakeClient，才能和直接呼叫 analyze 的結果比較。
 """
 
+import logging
 import threading
 import time
+from datetime import date
 
 import pytest
 
-from job_agent import collected, extract, pipeline, service
+from job_agent import collected, extract, llm, market, pipeline, service
 from job_agent import match as match_module
 from job_agent.dto import JobCard
 from job_agent.llm import DEFAULT_MODEL, LLMError, cost_of
@@ -474,3 +476,219 @@ def test_analyze_saves_match_cache_but_no_trajectory(fake, card_env):
     assert client.calls == 2                                           # 兩步都真的呼叫了（不是讀快取才沒存軌跡）
     assert len(list((card_env / "cache" / "match").glob("*.json"))) == 1
     assert no_trajectories(card_env)
+
+
+# ===== 收藏排名、lookup（W2-3）：只用快取，絕不呼叫 Claude =====
+
+def forbid_claude(mp):
+    """之後任何地方呼叫 Claude 就讓測試失敗。
+    match.py、extract.py 是 `from job_agent.llm import call_structured` → 只換 llm.call_structured
+    擋不到它們手上的那個名稱，三個地方都要換。client=None 時 llm 會建真的 Anthropic，這裡在那之前就擋下。"""
+    def boom(**kwargs):
+        raise AssertionError("排名／lookup 不能呼叫 Claude")
+
+    for module in (llm, match_module, extract):
+        mp.setattr(module, "call_structured", boom)
+
+
+@pytest.fixture
+def rank_env(card_env, monkeypatch):
+    """排名在 service 裡讀同義詞表（只讀一次再傳給每一份的 match）→ service.load_synonyms 也換成空表，
+    不依賴 repo 的同義詞表；card_env 已經換掉 match 自己讀的那一個。"""
+    monkeypatch.setattr(service, "load_synonyms", lambda: {})
+    return card_env
+
+
+@pytest.fixture
+def ranking_calls(monkeypatch):
+    """排名那一步（_ranking）執行期間禁止呼叫 Claude，結束就恢復：同一個 analyze_job 裡的拆解、比對照常可以呼叫。
+    回傳每次排名時「目前這份」的編號，確認排名真的有跑。"""
+    real = service._ranking
+    calls = []
+
+    def guarded(*args, **kwargs):
+        calls.append(args[0].job_id)
+        with monkeypatch.context() as mp:   # 只在這個 with 裡禁止
+            forbid_claude(mp)
+            return real(*args, **kwargs)
+
+    monkeypatch.setattr(service, "_ranking", guarded)
+    return calls
+
+
+# A：CARD_EXTRACTED（適合度 2/6，要問模型）；B：只要 Python（全部名稱對上 → 比對不問模型，適合度 1）；
+# C：Python＋Kubernetes（Kubernetes 要問模型 → none，適合度 0.5）。排名：B > C > A。
+URL_B = "https://www.104.com.tw/job/2bbb2"
+URL_C = "https://www.104.com.tw/job/3ccc3"
+EXTRACTED_B = {**CARD_EXTRACTED, "title": "Backend Engineer", "requirements": [r("Python")]}
+EXTRACTED_C = {**CARD_EXTRACTED, "title": "MLOps Engineer", "requirements": [r("Python"), r("Kubernetes")]}
+MAPPING_C = {"mappings": [none("Kubernetes")]}
+
+
+def add_a(fake, profile=CARD_PROFILE):
+    return service.analyze_job(URL, "t", CARD_PAGE, profile,
+                               client=SequenceClient(fake(CARD_EXTRACTED).response, fake(CARD_MAPPING).response))
+
+
+def add_b(fake, profile=CARD_PROFILE):
+    return service.analyze_job(URL_B, "t", "後端工程師\n熟悉 Python\n", profile,
+                               client=SequenceClient(fake(EXTRACTED_B).response))
+
+
+def add_c(fake, profile=CARD_PROFILE):
+    return service.analyze_job(URL_C, "t", "MLOps 工程師\n熟悉 Python\n熟悉 Kubernetes\n", profile,
+                               client=SequenceClient(fake(EXTRACTED_C).response, fake(MAPPING_C).response))
+
+
+def expected_rank(job_id, profile=CARD_PROFILE):
+    """不經過 service，直接用快取 ＋ market.rank_jobs 算名次（拿來和卡片比）。"""
+    runs = []
+    for jid, _ in collected.list_all():
+        job, _ = extract.extract_requirements(collected.job_path(jid), client=None, save_trajectory=False)
+        results, _ = match_module.match(job, profile, None, synonyms={}, cache_dir=service.MATCH_CACHE_DIR,
+                                        offline=True, save_trajectory=False)
+        runs.append(market.Run(jid, job, results))
+    return next(i for i, f in enumerate(market.rank_jobs(runs), 1) if f.job_id == job_id)
+
+
+def test_rank_among_collected(fake, rank_env, ranking_calls, monkeypatch):
+    a = add_a(fake)
+    b = add_b(fake)
+    c = add_c(fake)
+
+    assert ranking_calls == ["c001", "c002", "c003"]                   # 每次分析都有排名，排名時都沒呼叫 Claude
+    assert (a.rank, a.n_ranked, a.n_collected) == (1, 1, 1)
+    assert (b.rank, b.n_ranked, b.n_collected) == (1, 2, 2)            # B 適合度 1，排到 A 前面
+    assert (c.n_ranked, c.n_collected) == (3, 3)
+    forbid_claude(monkeypatch)
+    assert c.rank == expected_rank("c003") == 2                         # B > C > A
+
+
+def test_ranking_never_calls_claude(fake, rank_env, ranking_calls):
+    """第 3 份的拆解、比對照常呼叫 Claude；只剩排名時才禁止（ranking_calls）→ 排名讀其他兩份的快取，沒有呼叫。"""
+    add_a(fake)
+    add_b(fake)
+    client = SequenceClient(fake(EXTRACTED_C).response, fake(MAPPING_C).response)
+    c = service.analyze_job(URL_C, "t", "MLOps 工程師\n熟悉 Python\n熟悉 Kubernetes\n", CARD_PROFILE, client=client)
+
+    assert steps(client) == ["extract", "match"]                       # Claude 只被這份自己的拆解、比對呼叫
+    assert ranking_calls[-1] == "c003" and c.n_ranked == 3
+
+
+def test_profile_renamed_skill_old_job_not_ranked(fake, rank_env, ranking_calls):
+    add_a(fake)                                                        # A 的比對快取綁在當時的技能名稱（AI Agent）
+    renamed = Profile.model_validate({**CARD_PROFILE.model_dump(), "skills": [
+        *[s.model_dump() for s in CARD_PROFILE.skills[:3]],
+        {"name": "LLM Agent", "level": "basic", "evidence": ["p"]},
+    ]})
+    b = add_b(fake, profile=renamed)
+
+    # A 要問模型的部分對不上快取 → 不排（也沒有順便補比對：ranking_calls 期間禁止呼叫 Claude）
+    assert (b.rank, b.n_ranked, b.n_collected) == (1, 1, 2)
+    assert len(list((rank_env / "cache" / "match").glob("*.json"))) == 1   # 沒有為 A 多存一份新的比對快取
+
+
+def test_missing_extract_cache_not_ranked(fake, rank_env, ranking_calls):
+    add_a(fake)
+    for path in (rank_env / "cache").glob("c001_*.json"):              # 刪掉 A 的拆解快取（比對快取還在）
+        path.unlink()
+    b = add_b(fake)
+
+    assert (b.rank, b.n_ranked, b.n_collected) == (1, 1, 2)
+    assert list((rank_env / "cache").glob("c001_*.json")) == []        # 沒有重新拆解 A
+
+
+def test_broken_match_cache_skipped_with_warning(fake, rank_env, ranking_calls, caplog):
+    add_a(fake)
+    add_b(fake)                                                        # B 全部名稱對上 → 沒有比對快取檔
+    [a_cache] = list((rank_env / "cache" / "match").glob("*.json"))
+    a_cache.write_text('{"mappings": [壞掉的機密內容', encoding="utf-8")
+
+    with caplog.at_level(logging.WARNING, logger="job_agent.service"):
+        c = add_c(fake)
+
+    assert (c.rank, c.n_ranked, c.n_collected) == (2, 2, 3)            # A 不排；B、C 照常（B > C）
+    assert "c001" in caplog.text
+    assert "機密內容" not in caplog.text                                # log 只記編號和錯誤種類
+
+
+# ----- lookup -----
+
+def test_lookup_not_collected(rank_env, monkeypatch):
+    forbid_claude(monkeypatch)
+    with pytest.raises(service.NotFound) as info:
+        service.lookup(URL, CARD_PROFILE)
+    assert info.value.reason == "not_collected"
+
+
+@pytest.mark.parametrize("failed_step", ["extract", "match"])
+def test_lookup_collected_but_not_analyzed(fake, rank_env, monkeypatch, failed_step):
+    """上次分析失敗：拆解失敗（沒有拆解快取）或比對失敗（沒有比對快取）→ not_analyzed，不會順便補分析。"""
+    if failed_step == "extract":
+        client = SequenceClient(fake(CARD_EXTRACTED, stop_reason="max_tokens").response)
+    else:
+        client = SequenceClient(fake(CARD_EXTRACTED).response, fake(CARD_MAPPING, stop_reason="max_tokens").response)
+    with pytest.raises(LLMError):
+        service.analyze_job(URL, "t", CARD_PAGE, CARD_PROFILE, client=client)
+    assert [job_id for job_id, _ in collected.list_all()] == ["c001"]
+
+    forbid_claude(monkeypatch)
+    with pytest.raises(service.NotFound) as info:
+        service.lookup(URL, CARD_PROFILE)
+    assert info.value.reason == "not_analyzed"
+
+
+def test_lookup_returns_same_card_as_analyze(fake, rank_env, monkeypatch):
+    add_b(fake)
+    analyzed = add_a(fake)
+    forbid_claude(monkeypatch)                                         # lookup 從頭到尾不能呼叫 Claude
+    card = service.lookup("https://www.104.com.tw/job/8abc1?jobsource=hotjob_chr", CARD_PROFILE)  # 追蹤參數不同也算同一份
+
+    assert isinstance(card, JobCard)
+    assert card.already_collected is True and card.cached is True and card.match_cached is True
+    assert card.cost_usd == 0 and card.seconds >= 0
+    volatile = {"already_collected", "cached", "match_cached", "cost_usd", "seconds"}
+    assert card.model_dump(exclude=volatile) == analyzed.model_dump(exclude=volatile)
+    assert (card.rank, card.n_ranked, card.n_collected) == (2, 2, 2)
+
+
+def test_lookup_never_calls_claude_even_when_profile_changed(fake, rank_env, monkeypatch):
+    """profile 改了技能名稱 → 這一份的比對快取對不上 → not_analyzed（不是去問 Claude）。"""
+    add_a(fake)
+    renamed = Profile.model_validate({**CARD_PROFILE.model_dump(), "skills": [
+        *[s.model_dump() for s in CARD_PROFILE.skills[:3]],
+        {"name": "LLM Agent", "level": "basic", "evidence": ["p"]},
+    ]})
+    forbid_claude(monkeypatch)
+    with pytest.raises(service.NotFound) as info:
+        service.lookup(URL, renamed)
+    assert info.value.reason == "not_analyzed"
+    assert service.lookup(URL, CARD_PROFILE).job_id == "c001"         # 原本的 profile 照樣查得到
+
+
+def test_not_found_reason_is_checked():
+    assert str(service.NotFound("not_collected")) == "not_collected"
+    with pytest.raises(ValueError):
+        service.NotFound("其他原因")
+
+
+# ----- 卡片新欄位 -----
+
+def test_top_gap_status_parallel_to_top_gaps(fake, rank_env):
+    card = add_a(fake)
+    assert card.top_gaps == ["Kubernetes", "Terraform", "Go", "Rust", "Docker"]
+    assert card.top_gap_status == ["missing", "missing", "missing", "missing", "partial"]   # Docker 沒證據 → 部分
+    assert len(card.top_gap_status) == len(card.top_gaps)
+
+
+def test_collected_date_from_file(fake, rank_env, monkeypatch):
+    card = add_a(fake)
+    meta, body = collected.load("c001")
+    assert card.collected == meta["collected"] == date.today().isoformat()
+
+    # 檔頭沒有 collected: → 空字串。collected: 不送給模型 → 不在拆解快取的指紋裡，拿掉後快取照樣命中
+    path = collected.job_path("c001")
+    text = path.read_text(encoding="utf-8")
+    path.write_text(text.replace(f"collected: {meta['collected']}\n", ""), encoding="utf-8", newline="\n")
+    forbid_claude(monkeypatch)
+    assert service.lookup(URL, CARD_PROFILE).collected == ""
