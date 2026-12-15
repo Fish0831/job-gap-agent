@@ -21,14 +21,17 @@ import io
 import re
 import sys
 import unicodedata
+import zipfile
 from datetime import datetime
 from pathlib import Path
 from typing import Literal
 
 import yaml
 from docx import Document
+from lxml.etree import XMLSyntaxError
 from pydantic import BaseModel, Field
 from pypdf import PdfReader
+from pypdf.errors import PyPdfError
 
 from job_agent.llm import LLMError, call_structured, model_for
 from job_agent.match import build_index
@@ -84,6 +87,30 @@ Skills:
 
 # ===== A. 讀檔 =====
 
+class UnreadableFile(ValueError):
+    """檔案壞掉、或副檔名是 .pdf／.docx 但內容其實不是：pypdf、python-docx 解析不了。
+
+    繼承 ValueError：app.py（公開 demo）接的是 ValueError → 不用改就會顯示訊息（壞掉的 PDF 以前會直接當掉）；
+    API 先接這個類別給固定的回應，再接其他 ValueError 放訊息。
+    訊息固定，只帶檔名：原本例外的訊息不放（raise ... from None）——XML 錯誤可能引用檔案內容，
+    python-docx 的 ValueError 會帶 BytesIO 物件的 repr，對使用者都沒有意義。
+    """
+
+    def __init__(self, filename: str):
+        super().__init__(f"{filename}：讀不了這個檔案：可能已損壞，或其實不是 PDF／Word 檔")
+
+
+# pypdf、python-docx 讀壞檔時實際會丟的例外（拿隨便的 bytes、空檔、缺零件的 zip、不是 Word 的 Office zip 實測過）：
+# - pypdf：全部繼承 PyPdfError（PdfReadError、PdfStreamError、EmptyFileError、加密檔的 FileNotDecryptedError、
+#   解壓縮炸彈的 LimitReachedError）→ 接 base class，新版多出的子類別也接得到。
+# - python-docx：不是 zip → zipfile.BadZipFile；是 zip 但缺 [Content_Types].xml 或主文件 → KeyError；
+#   XML 壞掉 → lxml 的 XMLSyntaxError（python-docx 用 lxml 解析，沒有包成自己的例外）；
+#   是 Office 檔但不是 Word（例如 .xlsx 改名成 .docx）→ ValueError。
+#   PackageNotFoundError 只在傳「路徑」時才會丟，這裡傳的是 BytesIO，不會發生 → 不接。
+_PDF_ERRORS = (PyPdfError,)
+_DOCX_ERRORS = (zipfile.BadZipFile, KeyError, XMLSyntaxError, ValueError)
+
+
 def read_resume(path: str | Path) -> str:
     """讀履歷檔 → 純文字（CLI 用）。"""
     path = Path(path)
@@ -91,12 +118,21 @@ def read_resume(path: str | Path) -> str:
 
 
 def read_resume_bytes(data: bytes, filename: str) -> str:
-    """收檔案內容（bytes）＋檔名 → 純文字。網頁上傳的檔案沒有路徑，只有內容，所以兩邊都用這個。"""
+    """收檔案內容（bytes）＋檔名 → 純文字。網頁上傳的檔案沒有路徑，只有內容，所以兩邊都用這個。
+
+    try 只包住解析那幾行：副檔名、UTF-8、字數（check_text）的 ValueError 維持原本的訊息，不會被當成「檔案壞掉」。
+    """
     suffix = Path(filename).suffix.lower()
     if suffix == ".pdf":
-        text = "\n".join(page.extract_text() or "" for page in PdfReader(io.BytesIO(data)).pages)
+        try:
+            text = "\n".join(page.extract_text() or "" for page in PdfReader(io.BytesIO(data)).pages)
+        except _PDF_ERRORS:
+            raise UnreadableFile(filename) from None
     elif suffix == ".docx":
-        text = _read_docx(io.BytesIO(data))
+        try:
+            text = _read_docx(io.BytesIO(data))
+        except _DOCX_ERRORS:
+            raise UnreadableFile(filename) from None
     elif suffix in (".txt", ".md"):
         try:
             text = data.decode("utf-8")

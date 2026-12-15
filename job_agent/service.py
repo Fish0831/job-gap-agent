@@ -3,7 +3,7 @@
 - import_job：收一份職缺（Chrome 按鈕 → 存進 collected/ → 拆解）
 - analyze_job：import_job ＋ 和 profile 比對 → 卡片（JobCard，含在收藏裡排第幾）
 - lookup：這個網址分析過嗎；有就只讀快取組出卡片（不呼叫 Claude）
-- 無狀態（L8，W3 起）：analyze_page、rematch、collection_report —— 不讀、不寫任何檔案，
+- 無狀態（L8，W3 起）：analyze_page、rematch、collection_report、profile_draft —— 不讀、不寫任何檔案，
   資料存在使用者的瀏覽器、每次請求帶上來。上面三個（W2，讀寫 collected/、cache/）在 W3-7 移除。
 
 為什麼抽成獨立的檔案：公開網頁 demo（app.py）和之後的本機 API（api/）要跑同一份流程
@@ -25,8 +25,8 @@ from pydantic import ValidationError
 
 from job_agent import collected
 from job_agent.anyof import best, conditions
-from job_agent.dto import (AnalyzedJob, CollectionReport, GapStat, ImportResult, JobCard, RematchResult, SavedCard,
-                           SavedJob)
+from job_agent.dto import (AnalyzedJob, CollectionReport, GapStat, ImportResult, JobCard, ProfileDraft, RematchResult,
+                           SavedCard, SavedJob)
 from job_agent.extract import cache_path, extract_from_text, extract_requirements
 from job_agent.llm import model_for
 from job_agent.market import Run, SkillStat, aggregate, job_fit, rank_jobs, strengths, top_gaps
@@ -68,6 +68,17 @@ class NotJobPage(Exception):
             raise ValueError(f"unknown reason: {reason!r}")
         super().__init__(reason)
         self.reason = reason
+
+
+class DuplicateKey(ValueError):
+    """collection_report 收到重複的 key。訊息固定、不放 key（網址）或職缺內容。
+
+    自己一個類別：入口（API）只接它 → 之後 collection_report 裡就算有別的 ValueError，也不會被誤報成「key 重複」。
+    繼承 ValueError：W3-1 的測試（pytest.raises(ValueError)）不用改。
+    """
+
+    def __init__(self):
+        super().__init__("duplicate key in jobs")
 
 
 class NotFound(Exception):
@@ -421,12 +432,12 @@ def collection_report(profile: Profile, jobs: list[SavedJob]) -> CollectionRepor
       也不「順便補比對」——要花錢的事由使用者按按鈕（rematch）。
     - 同義詞表只讀一次再傳給每一份（收藏可能幾百份）。
     - 排名、共同缺口、強項全部交給 market.py（和市場報告同一套規則）；範圍 = 這次排名的收藏。
-    - key 重複 → ValueError：同一份職缺算兩次會讓統計重複計數；排名同分時以 key 決定順序，也需要 key 唯一。
+    - key 重複 → DuplicateKey（ValueError 的子類別）：同一份職缺算兩次會讓統計重複計數；排名同分時以 key 決定順序，也需要 key 唯一。
     - 空清單 → 空報告（剛裝好、還沒收藏任何職缺是正常狀態，不是錯誤）。
     """
     keys = [job.key for job in jobs]
     if len(set(keys)) != len(keys):
-        raise ValueError("duplicate key in jobs")   # 訊息不放 key（網址）或職缺內容
+        raise DuplicateKey()
     synonyms = load_synonyms()
     runs, stale = [], []
     for job in jobs:
@@ -448,3 +459,18 @@ def collection_report(profile: Profile, jobs: list[SavedJob]) -> CollectionRepor
         top_gaps=[_gap_stat(s) for s in top_gaps(stats)],
         strengths=[_gap_stat(s) for s in strengths(stats)],
     )
+
+
+def profile_draft(data: bytes, filename: str, client=None) -> ProfileDraft:
+    """履歷檔（bytes）→ 技能清單草稿。和 analyze_resume 的前兩步一樣（read_resume_bytes → profile_from_text），
+    只是不比對職缺：無狀態流程裡，比對由瀏覽器拿到 profile 之後自己送 analyze／report。
+
+    不讀寫任何檔案：檔案內容從請求來（不存原檔），profile_from_text 本來就不存軌跡（履歷是個資），
+    也不呼叫 resume.save_draft（那是 CLI 存 reports/ 用的）。
+    例外原樣往外丟（ValueError：副檔名、字數、編碼；pypdf／python-docx 讀不了的錯；LLMError 等），由入口決定狀態碼。
+    """
+    start = time.perf_counter()
+    text = read_resume_bytes(data, filename)
+    profile, notes, stats = profile_from_text(text, client=client)
+    return ProfileDraft(profile=profile, notes=notes, cost_usd=round(stats["cost_usd"], 6),
+                        seconds=round(time.perf_counter() - start, 2))

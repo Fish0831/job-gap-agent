@@ -9,7 +9,7 @@ from pydantic import BaseModel
 # 依賴方向：dto → match（match 不 import dto）。StoredAnswer 定義在 match.py：它是比對的輸入／輸出，
 # match_from_answer 要用；放 dto 的話 match 反過來要 import dto，兩個檔案互相依賴。
 from job_agent.match import StoredAnswer
-from job_agent.schemas import JobRequirements, MatchResult, Status
+from job_agent.schemas import JobRequirements, MatchResult, Profile, Status
 
 
 class ImportResult(BaseModel):
@@ -117,6 +117,18 @@ class GapStat(BaseModel):
     status: Status                   # SkillStat.status（各份判斷取最常見的，平手取比較差的）
     required_in: list[str]           # 哪幾份列為必備（key）
     preferred_in: list[str]          # 哪幾份列為加分（key）
+
+
+class ProfileDraft(BaseModel):
+    """service.profile_draft 的結果：履歷 → 技能清單草稿。瀏覽器收下 profile 給使用者檢查、改完再存。
+
+    不回履歷文字：瀏覽器只存轉出來的技能清單（L8「不存履歷原檔和文字」）。
+    """
+
+    profile: Profile
+    notes: list[str]                 # resume.clean 的清理紀錄（去掉軟實力、合併重複…），讓使用者知道程式改了什麼
+    cost_usd: float
+    seconds: float                   # 從 profile_draft 開始算（讀檔＋模型）
 
 
 class CollectionReport(BaseModel):
