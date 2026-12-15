@@ -3,6 +3,8 @@
 - import_job：收一份職缺（Chrome 按鈕 → 存進 collected/ → 拆解）
 - analyze_job：import_job ＋ 和 profile 比對 → 卡片（JobCard，含在收藏裡排第幾）
 - lookup：這個網址分析過嗎；有就只讀快取組出卡片（不呼叫 Claude）
+- 無狀態（L8，W3 起）：analyze_page、rematch、collection_report —— 不讀、不寫任何檔案，
+  資料存在使用者的瀏覽器、每次請求帶上來。上面三個（W2，讀寫 collected/、cache/）在 W3-7 移除。
 
 為什麼抽成獨立的檔案：公開網頁 demo（app.py）和之後的本機 API（api/）要跑同一份流程
 （docs/design-local-agent.md L1：一個引擎、兩個入口）。流程放這裡，兩個入口只負責各自的「外殼」：
@@ -23,11 +25,12 @@ from pydantic import ValidationError
 
 from job_agent import collected
 from job_agent.anyof import best, conditions
-from job_agent.dto import ImportResult, JobCard
-from job_agent.extract import cache_path, extract_requirements
+from job_agent.dto import (AnalyzedJob, CollectionReport, GapStat, ImportResult, JobCard, RematchResult, SavedCard,
+                           SavedJob)
+from job_agent.extract import cache_path, extract_from_text, extract_requirements
 from job_agent.llm import model_for
-from job_agent.market import Run, job_fit, rank_jobs
-from job_agent.match import NotCached, match
+from job_agent.market import Run, SkillStat, aggregate, job_fit, rank_jobs, strengths, top_gaps
+from job_agent.match import NotCached, match, match_from_answer
 from job_agent.normalize import load_synonyms, short_company
 from job_agent.pagetext import clean_page_text
 from job_agent.pipeline import analyze
@@ -54,6 +57,7 @@ class NotJobPage(Exception):
     reason 只會是兩個固定代號之一（入口依代號決定怎麼告訴使用者）：
     - "site_root"：網址是網站首頁，存檔和拆解之前就擋掉（沒花錢）
     - "no_requirements"：拆出 0 個技能，收藏檔和快取都已刪掉
+    analyze_page（L8）用同樣兩個代號：它本來就不寫檔案，沒有東西要刪。
     訊息只放代號、不放任何頁面文字：例外訊息可能被記進 log 或轉成回應。
     """
 
@@ -336,4 +340,111 @@ def lookup(url: str, profile: Profile) -> JobCard:
         cost_usd=0.0,
         seconds=time.perf_counter() - start,
         ranking=ranking,
+    )
+
+
+# ===== 無狀態（L8，W3 起）：不讀、不寫任何檔案 =====
+# 資料（profile、收藏的職缺、比對回答）存在使用者的瀏覽器，每次請求帶上來，算完就丟。
+# 不碰 collected/、cache/、profile.yaml、trajectories/：本機版和雲端試用版跑同一份程式，結果一定一樣，
+# 雲端也不會留下別人的履歷或職缺。例外照檔頭的規則原樣往外丟。
+
+def analyze_page(url: str, page_title: str, text: str, profile: Profile, client=None) -> AnalyzedJob:
+    """一頁職缺 → 整理文字 → 拆解 → 比對，結果整份交給瀏覽器存。docs/design-local-agent.md 3.5。
+
+    - 網站首頁 → NotJobPage("site_root")，在呼叫 Claude 之前擋（不花錢）。
+    - 職稱、公司傳空字串給模型，讓模型從原文抽（和 W2 收藏檔 title: 留空一樣）；
+      分頁標題不送給模型，只原樣放進 page_title（標題格式各網站不同，送進去反而可能讓模型抽錯）。
+    - 拆出 0 個技能 → NotJobPage("no_requirements")；沒寫任何檔案，不用清。
+    - 比對不給 cache_dir：比對快取搬到瀏覽器了（回傳的 answer）。
+    - 拆解、比對都不存執行軌跡：user 裡有職缺原文，和 import_job 的理由一樣；雲端更不能留。
+    """
+    start = time.perf_counter()
+    if collected.is_site_root(url):
+        raise NotJobPage("site_root")
+    cleaned = clean_page_text(text)
+    job, extract_stats = extract_from_text(cleaned, "", "", client, save_trajectory=False)
+    if len(job.requirements) == 0:
+        raise NotJobPage("no_requirements")
+    _, match_stats = match(job, profile, client, save_trajectory=False)
+    return AnalyzedJob(
+        key=collected.clean_url(url),
+        url=url,
+        page_title=page_title,
+        title=job.title,
+        company=job.company,
+        text=cleaned,
+        requirements=job,
+        answer=match_stats["answer"],
+        cost_usd=round(extract_stats["cost_usd"] + match_stats["cost_usd"], 6),
+        seconds=round(time.perf_counter() - start, 2),
+    )
+
+
+def rematch(requirements: JobRequirements, profile: Profile, client=None) -> RematchResult:
+    """只重新比對（profile 改了技能名稱或別名 → 舊回答對不上）：拆解結果瀏覽器已經有，不用重拆。"""
+    start = time.perf_counter()
+    _, stats = match(requirements, profile, client, save_trajectory=False)
+    return RematchResult(answer=stats["answer"], cost_usd=round(stats["cost_usd"], 6),
+                         seconds=round(time.perf_counter() - start, 2))
+
+
+def _saved_card(run: Run, rank: int) -> SavedCard:
+    """一份收藏的卡片。和 _card 用同一批函式算（job_fit、required_counts、no_evidence、report.gaps、short_company），
+    同名欄位的意思一樣；不共用 _card 本身：_card 讀收藏檔（collected.load），W3-7 會整個刪掉。"""
+    top = [m for m in gaps(run.results) if m.required][:TOP_N]
+    return SavedCard(
+        key=run.job_id,
+        title=run.job.title,
+        company=short_company(run.job.company),
+        fit=job_fit(run).fit,
+        required_counts=required_counts(run.results),
+        top_gaps=[m.skill for m in top],
+        top_gap_status=[m.status for m in top],
+        no_evidence=no_evidence(run.results),
+        required=[r.skill for r in run.job.requirements if r.required],
+        preferred=[r.skill for r in run.job.requirements if not r.required],
+        rank=rank,
+        results=run.results,
+    )
+
+
+def _gap_stat(stat: SkillStat) -> GapStat:
+    return GapStat(skill=stat.skill, status=stat.status, required_in=list(stat.required_in),
+                   preferred_in=list(stat.preferred_in))
+
+
+def collection_report(profile: Profile, jobs: list[SavedJob]) -> CollectionReport:
+    """所有收藏 → 每份的卡片（照排名）、共同缺口、強項、「要重新比對」清單。
+
+    不收 client：從介面上保證不呼叫 Claude（和 lookup 一樣），打開小視窗、收藏頁永遠免費。
+    - 每份用瀏覽器存的回答重算（match_from_answer）；對不上（NotCached）→ 放進 stale，不排名，
+      也不「順便補比對」——要花錢的事由使用者按按鈕（rematch）。
+    - 同義詞表只讀一次再傳給每一份（收藏可能幾百份）。
+    - 排名、共同缺口、強項全部交給 market.py（和市場報告同一套規則）；範圍 = 這次排名的收藏。
+    - key 重複 → ValueError：同一份職缺算兩次會讓統計重複計數；排名同分時以 key 決定順序，也需要 key 唯一。
+    - 空清單 → 空報告（剛裝好、還沒收藏任何職缺是正常狀態，不是錯誤）。
+    """
+    keys = [job.key for job in jobs]
+    if len(set(keys)) != len(keys):
+        raise ValueError("duplicate key in jobs")   # 訊息不放 key（網址）或職缺內容
+    synonyms = load_synonyms()
+    runs, stale = [], []
+    for job in jobs:
+        try:
+            results = match_from_answer(job.requirements, profile, job.answer, synonyms=synonyms)
+        except NotCached:
+            stale.append(job.key)
+            continue
+        runs.append(Run(job.key, job.requirements, results))
+
+    by_key = {run.job_id: run for run in runs}
+    cards = [_saved_card(by_key[f.job_id], rank) for rank, f in enumerate(rank_jobs(runs), 1)]
+    stats = aggregate(runs)
+    return CollectionReport(
+        cards=cards,
+        stale=stale,
+        n_jobs=len(jobs),
+        n_ranked=len(runs),
+        top_gaps=[_gap_stat(s) for s in top_gaps(stats)],
+        strengths=[_gap_stat(s) for s in strengths(stats)],
     )
