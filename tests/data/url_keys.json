@@ -1,0 +1,20 @@
+[
+  {"url": "https://www.104.com.tw/job/8abcd?jobsource=index_s", "key": "https://www.104.com.tw/job/8abcd"},
+  {"url": "https://www.104.com.tw/job/8abcd#apply", "key": "https://www.104.com.tw/job/8abcd"},
+  {"url": "https://www.104.com.tw/job/8abcd/", "key": "https://www.104.com.tw/job/8abcd"},
+  {"url": "https://WWW.104.Com.TW/job/8AbCd", "key": "https://www.104.com.tw/job/8AbCd"},
+  {"url": "https://www.cake.me/jobs/ai-engineer?utm_source=linkedin", "key": "https://www.cake.me/jobs/ai-engineer"},
+  {"url": "https://www.104.com.tw/job/8abcd?JobSource=jolist_a_relevance", "key": "https://www.104.com.tw/job/8abcd"},
+  {"url": "https://example.com/jobs/view?b=2&a=1", "key": "https://example.com/jobs/view?a=1&b=2"},
+  {"url": "https://example.com/jobs?id=42&ref=home&UTM_Campaign=winter&from=search&page=3", "key": "https://example.com/jobs?id=42&page=3"},
+  {"url": "https://www.104.com.tw/job/8abcd", "key": "https://www.104.com.tw/job/8abcd"},
+  {"url": "http://example.com/careers/123/?jobsource=x", "key": "http://example.com/careers/123"},
+  {"url": "https://example.com/jobs?tag=b&tag=a", "key": "https://example.com/jobs?tag=a&tag=b"},
+  {"url": "https://www.104.com.tw/?jobsource=index_s", "key": "https://www.104.com.tw"},
+  {"url": "https://example.com/search?q=ai+engineer&keyword=%E5%B7%A5%E7%A8%8B%E5%B8%AB", "key": "https://example.com/search?keyword=%E5%B7%A5%E7%A8%8B%E5%B8%AB&q=ai+engineer"},
+  {"url": "https://example.com/jobs?remote&city=taipei", "key": "https://example.com/jobs?city=taipei&remote="},
+  {"url": "https://example.com/jobs/7//?Ref=x#top", "key": "https://example.com/jobs/7"},
+  {"url": "https://example.com/a?x=a~b*c!d'e(f)g&y=hello%20world&z=%7E", "key": "https://example.com/a?x=a~b%2Ac%21d%27e%28f%29g&y=hello+world&z=~"},
+  {"url": "https://example.com/a?q=%ZZ&r=a%2Bb", "key": "https://example.com/a?q=%25ZZ&r=a%2Bb"},
+  {"url": "https://example.com/a?k=%E5%B7%A5+x&k=a", "key": "https://example.com/a?k=a&k=%E5%B7%A5+x"}
+]

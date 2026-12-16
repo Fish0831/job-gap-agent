@@ -1,0 +1,185 @@
+// 小視窗（popup.js）、背景程式（background.js）和之後的收藏頁共用的東西：連線、網址 key、瀏覽器儲存、收藏的格式。
+// 用一般的 <script src="common.js"> 在 popup.js 前面載入（不用 ES module）：這裡的函式和常數就是全域的，
+// popup.js 直接呼叫。MV3 不允許 inline script，所以只能是外部檔。
+// 背景程式用 importScripts("common.js") 載入：背景沒有 document → 頂層程式碼不能碰 document／window
+// （el() 只是定義，背景不呼叫它，沒關係）。
+//
+// 資料存在使用者的瀏覽器（docs/design-local-agent.md L8）：伺服器只算、不存，每次請求把需要的資料帶上去。
+
+// 整個擴充功能只有這裡寫服務的網址（manifest 的 host_permissions 也只開這一個）。
+// 之後的試用版只要改這一行（L8：本機版和試用版同一份擴充功能，只差連到哪裡）。
+const API = "http://127.0.0.1:8765";
+
+// ---- 畫面小工具：全部只用 createElement／textContent（頁面文字當純文字，不會被當成 HTML 執行） ----
+
+function el(tag, text = "", className = "") {
+  const node = document.createElement(tag);
+  if (text) node.textContent = text;
+  if (className) node.className = className;
+  return node;
+}
+
+// ---- 連線 ----
+
+// 回傳 {ok, status, data}，呼叫端不用自己 try/catch：
+// - data：回應不是 JSON（例如 500 回純文字）時是 null，畫面不會因為 .json() 丟例外而壞掉
+// - 連不上（fetch 丟例外 = 連線根本沒建立：服務沒開、port 不對）→ status 0，和「伺服器回了錯誤」分得開
+// token 每次從 storage 讀，不從呼叫端傳：小視窗和收藏頁都不用各自管 token。
+async function apiRequest(method, path, body) {
+  const headers = { "X-Token": await getToken() };
+  const init = { method, headers };
+  if (body !== undefined) {
+    headers["Content-Type"] = "application/json";
+    init.body = JSON.stringify(body);
+  }
+  let response;
+  try {
+    response = await fetch(API + path, init);
+  } catch {
+    return { ok: false, status: 0, data: null };
+  }
+  const data = await response.json().catch(() => null);
+  return { ok: response.ok, status: response.status, data };
+}
+
+function apiPost(path, body) {
+  return apiRequest("POST", path, body);
+}
+
+function apiGet(path) {
+  return apiRequest("GET", path);
+}
+
+// ---- 收藏的 key：網址去掉追蹤參數 ----
+//
+// 規則和 Python 的 job_agent/collected.py clean_url 一樣；兩邊共用的測試案例在 tests/data/url_keys.json
+// （pytest 用它檢查 Python；這裡照同一份寫，改規則時兩邊和那個檔案要一起改）。
+//   scheme 照舊、主機小寫、路徑去掉結尾 /、去掉 #片段、去掉追蹤參數（不分大小寫）、其他參數依 (名稱, 值) 排序。
+// 為什麼由瀏覽器算：打開小視窗時要先知道「這頁收過嗎」，這一步不連伺服器（沒收過的頁面網址不送出去）。
+// key 只是瀏覽器裡的索引；就算少見的網址兩邊算得不一樣（例如帶帳號密碼的網址、國際化網域、
+// 明寫預設 port），最壞只是同一份職缺存兩筆，不會出錯。
+const TRACKING_PARAMS = new Set(["jobsource", "ref", "from"]);
+const TRACKING_PREFIX = "utm_";
+
+// 和 Python 的 urlencode（quote_plus）編得一樣：英數和 _.-~ 不編碼、空白變 +。
+// encodeURIComponent 另外不編碼 !'()* → 補上；它把空白編成 %20 → 換成 +。
+function formEncode(s) {
+  return encodeURIComponent(s)
+    .replace(/[!'()*]/g, (c) => "%" + c.charCodeAt(0).toString(16).toUpperCase())
+    .replace(/%20/g, "+");
+}
+
+// 不是 http(s) 的網址（chrome://、檔案、新分頁）或解析不了 → null：一定不在收藏裡，呼叫端直接停。
+function urlKey(url) {
+  let u;
+  try {
+    u = new URL(url.trim());
+  } catch {
+    return null;
+  }
+  if (u.protocol !== "http:" && u.protocol !== "https:") return null;
+  const query = [...u.searchParams]
+    .filter(([name]) => {
+      const lower = name.toLowerCase();
+      return !TRACKING_PARAMS.has(lower) && !lower.startsWith(TRACKING_PREFIX);
+    })
+    .sort(([k1, v1], [k2, v2]) => (k1 !== k2 ? (k1 < k2 ? -1 : 1) : v1 < v2 ? -1 : v1 > v2 ? 1 : 0))
+    .map(([name, value]) => `${formEncode(name)}=${formEncode(value)}`)
+    .join("&");
+  const path = u.pathname.replace(/\/+$/, "");
+  return `${u.protocol}//${u.host.toLowerCase()}${path}${query ? "?" + query : ""}`;
+}
+
+// ---- 瀏覽器儲存（chrome.storage.local） ----
+//
+// 項目名稱：token、profile（技能清單）、每份收藏一個 job:<key>、分析中的標記 pending:<key>。
+// 為什麼一份收藏一個項目、不存成一個大物件：小視窗和收藏頁可能同時開著；存成一個大物件時，
+// 兩邊「讀出來 → 改 → 整個寫回去」會互相蓋掉對方剛寫的。一份一個項目，各寫各的。
+const JOB_PREFIX = "job:";
+
+async function getToken() {
+  const { token } = await chrome.storage.local.get("token");
+  return token ?? "";
+}
+
+async function getProfile() {
+  const { profile } = await chrome.storage.local.get("profile");
+  return profile ?? null;
+}
+
+function setProfile(profile) {
+  return chrome.storage.local.set({ profile });
+}
+
+async function getJob(key) {
+  const name = JOB_PREFIX + key;
+  const items = await chrome.storage.local.get(name);
+  return items[name] ?? null;
+}
+
+function saveJob(record) {
+  return chrome.storage.local.set({ [JOB_PREFIX + record.key]: record });
+}
+
+async function listJobs() {
+  const all = await chrome.storage.local.get(null);
+  return Object.entries(all)
+    .filter(([name]) => name.startsWith(JOB_PREFIX))
+    .map(([, record]) => record);
+}
+
+// ---- 分析中的標記：pending:<key> = 開始時間（ms） ----
+//
+// 分析在背景程式跑（background.js），小視窗關掉也會跑完、存進收藏。
+// 標記讓「重新打開的小視窗」知道這頁還在分析：顯示「分析中」、不讓使用者再按一次（再按會再花一次錢）。
+// 背景程式寫、刪（一定在 finally 刪）；小視窗讀，太舊的（背景程式可能被 Chrome 停掉，finally 沒跑到）由小視窗刪。
+// 放在這裡、不放 background.js：兩邊都要用同一個名稱，和 JOB_PREFIX 一樣集中一處。
+const PENDING_PREFIX = "pending:";
+
+async function getPending(key) {
+  const name = PENDING_PREFIX + key;
+  const items = await chrome.storage.local.get(name);
+  return items[name] ?? null;
+}
+
+function setPending(key) {
+  return chrome.storage.local.set({ [PENDING_PREFIX + key]: Date.now() });
+}
+
+function clearPending(key) {
+  return chrome.storage.local.remove(PENDING_PREFIX + key);
+}
+
+// ---- 收藏一筆的格式 ----
+
+// 本地日期 YYYY-MM-DD（不用 toISOString：那是 UTC，台灣早上 8 點前會變成前一天）
+function localDate(date = new Date()) {
+  const pad = (n) => String(n).padStart(2, "0");
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
+}
+
+// POST /v1/jobs/analyze 的回應（AnalyzedJob）→ 存進瀏覽器的一筆。格式只在這裡定義，收藏頁讀的也是這些欄位。
+// key 用瀏覽器自己算的（urlKey），不用回應裡的 key：打開小視窗時查的是瀏覽器算的 key，存的時候要用同一個。
+// 其他欄位原樣複製、不改內容；cost_usd、seconds 是「這一次」的資訊，不存。
+function jobRecord(key, job) {
+  return {
+    key,
+    url: job.url,
+    page_title: job.page_title,
+    title: job.title,
+    company: job.company,
+    text: job.text,
+    requirements: job.requirements,
+    answer: job.answer,
+    saved_at: localDate(),
+  };
+}
+
+// POST /v1/report 的 body：每份只送 key、requirements、answer。
+// 職缺文字不送：報告用不到，少送就少一份網路流量和資料暴露（tests/test_extension.py 守這一段）。
+function reportRequest(profile, records) {
+  return {
+    profile,
+    jobs: records.map((r) => ({ key: r.key, requirements: r.requirements, answer: r.answer })),
+  };
+}

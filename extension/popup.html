@@ -2,11 +2,15 @@
 <html lang="zh-Hant">
 <head>
   <meta charset="utf-8">
-  <!-- 樣式寫在這裡（MV3 允許 inline style）；程式只能放外部檔 popup.js（MV3 的 CSP 不允許 inline script） -->
+  <!-- 樣式寫在這裡（MV3 允許 inline style）；程式只能放外部檔 common.js、popup.js（MV3 的 CSP 不允許 inline script） -->
   <style>
     body { width: 360px; font: 13px/1.5 system-ui, "Microsoft JhengHei", sans-serif; margin: 12px; color: #222; }
     button { width: 100%; padding: 8px; font-size: 14px; cursor: pointer; }
     button:disabled { cursor: wait; }
+    button[hidden], #profile-box[hidden] { display: none; }
+    #rematch { margin-top: 8px; }
+    #profile-box { margin-top: 10px; }
+    #profile-box button { margin-top: 4px; }
     #status { margin-top: 10px; white-space: pre-wrap; }
     #status:empty { display: none; }
     .error { color: #b00020; }
@@ -29,13 +33,20 @@
 </head>
 <body>
   <button id="add">加入分析</button>
+  <button id="rematch" hidden>重新比對（約 US$0.001）</button>
   <div id="status" class="muted">打開職缺頁，按「加入分析」。</div>
+  <div id="profile-box" hidden>
+    還沒有技能清單。
+    <button id="import-profile">從本機 profile.yaml 匯入</button>
+  </div>
   <div id="card" hidden></div>
   <details id="settings">
     <summary>設定</summary>
     <label for="token">token（啟動服務時印出來的那串）</label>
     <input id="token" type="password" placeholder="貼上 token" autocomplete="off">
   </details>
+  <!-- common.js 一定要在前面：popup.js 用到它定義的 API、el()、儲存函式 -->
+  <script src="common.js"></script>
   <script src="popup.js"></script>
 </body>
 </html>
