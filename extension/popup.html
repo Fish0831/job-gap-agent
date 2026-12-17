@@ -29,11 +29,14 @@
     summary { cursor: pointer; color: #555; }
     label { display: block; margin: 6px 0 4px; color: #555; }
     input { width: 100%; box-sizing: border-box; padding: 4px 6px; }
+    /* 「打開我的收藏」：長得像連結的按鈕（打開的是擴充功能自己的分頁，不是一般網址，所以用 button 不用 a href） */
+    button.link { width: auto; margin-top: 10px; padding: 0; border: none; background: none; color: #1a73e8; font-size: 13px; text-decoration: underline; }
   </style>
 </head>
 <body>
   <button id="add">加入分析</button>
-  <button id="rematch" hidden>重新比對（約 US$0.001）</button>
+  <!-- 文字（含估價）由 popup.js 用 common.js 的 REMATCH_COST_USD 填：價格只寫在一個地方 -->
+  <button id="rematch" hidden></button>
   <div id="status" class="muted">打開職缺頁，按「加入分析」。</div>
   <div id="profile-box" hidden>
     還沒有技能清單。
@@ -45,6 +48,7 @@
     <label for="token">token（啟動服務時印出來的那串）</label>
     <input id="token" type="password" placeholder="貼上 token" autocomplete="off">
   </details>
+  <button id="open-collection" class="link">打開我的收藏</button>
   <!-- common.js 一定要在前面：popup.js 用到它定義的 API、el()、儲存函式 -->
   <script src="common.js"></script>
   <script src="popup.js"></script>

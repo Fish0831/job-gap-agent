@@ -1,6 +1,7 @@
-// 小視窗（popup.js）、背景程式（background.js）和之後的收藏頁共用的東西：連線、網址 key、瀏覽器儲存、收藏的格式。
-// 用一般的 <script src="common.js"> 在 popup.js 前面載入（不用 ES module）：這裡的函式和常數就是全域的，
-// popup.js 直接呼叫。MV3 不允許 inline script，所以只能是外部檔。
+// 小視窗（popup.js）、背景程式（background.js）和收藏頁（collection.js）共用的東西：
+// 連線、網址 key、瀏覽器儲存、收藏的格式、兩個畫面都要用的文字格式（狀態標籤、適合度 %）。
+// 用一般的 <script src="common.js"> 在 popup.js／collection.js 前面載入（不用 ES module）：這裡的函式和常數就是全域的，
+// 兩邊直接呼叫。MV3 不允許 inline script，所以只能是外部檔。
 // 背景程式用 importScripts("common.js") 載入：背景沒有 document → 頂層程式碼不能碰 document／window
 // （el() 只是定義，背景不呼叫它，沒關係）。
 //
@@ -18,6 +19,35 @@ function el(tag, text = "", className = "") {
   if (className) node.className = className;
   return node;
 }
+
+// ---- 小視窗和收藏頁共用的文字格式：寫在一處，兩邊顯示的一定一樣 ----
+
+// 比對狀態（schemas.Status）的中文標籤。卡片、整體報告、單份報告都用這一份。
+const STATUS_LABEL = { have: "有", partial: "部分", missing: "缺" };
+
+// 適合度 0–1 → 0–100 的整數。夾在 0–100：小視窗的進度條寬度直接用它，不能超出框。
+function fitPercent(fit) {
+  return Math.max(0, Math.min(100, Math.round(fit * 100)));
+}
+
+// 「最該補」的每一項：技能（缺）或技能（部分）——兩種要做的事不一樣（學新技能 vs 補作品）。
+// statuses 是 SavedCard.top_gap_status（和 gaps 同順序、同長度）；萬一對不上，那一項只寫技能名稱。
+// 參數由呼叫端傳 card.top_gaps、card.top_gap_status：讀哪些欄位留在各自的檔案裡看得到（tests/test_extension.py 守欄位名稱）。
+function gapItems(gaps, statuses) {
+  return gaps.map((skill, i) => {
+    const label = STATUS_LABEL[statuses?.[i]];
+    return label ? `${skill}（${label}）` : skill;
+  });
+}
+
+// 連不上服務（apiRequest 的 status 0）時的提示：小視窗和收藏頁同一句。
+const CONNECT_ERROR = "連不上本機服務。有先執行 `python -m api` 嗎？";
+
+// 估價（美元／一份）：寫在會花錢的按鈕和提示上，讓使用者按之前就知道大概多少。整個擴充功能只有這裡寫價格。
+// 數字是預設模型（job_agent/llm.py 的 DEFAULT_MODEL，Haiku）實測的約略值；
+// 換模型（.env 的 EXTRACT_MODEL／MATCH_MODEL，或改 DEFAULT_MODEL）要跟著改這裡。
+const ANALYZE_COST_USD = 0.003; // 加入分析／重新分析：拆解＋比對
+const REMATCH_COST_USD = 0.001; // 重新比對：只有比對
 
 // ---- 連線 ----
 
@@ -119,6 +149,11 @@ async function getJob(key) {
 
 function saveJob(record) {
   return chrome.storage.local.set({ [JOB_PREFIX + record.key]: record });
+}
+
+// 刪掉一份收藏（收藏頁的「刪除」）。不能復原：伺服器沒有存任何東西（L8），所以按鈕要按兩次才會呼叫這裡。
+function removeJob(key) {
+  return chrome.storage.local.remove(JOB_PREFIX + key);
 }
 
 async function listJobs() {

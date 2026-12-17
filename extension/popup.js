@@ -24,10 +24,13 @@ const importButton = document.getElementById("import-profile");
 const cardBox = document.getElementById("card");
 const settings = document.getElementById("settings");
 const tokenInput = document.getElementById("token");
+const openCollectionButton = document.getElementById("open-collection");
 
-// 金額是概估，寫在按鈕和提示上：讓使用者按之前就知道這一下會不會花錢
-const REANALYZE_HINT = "已在收藏；重新分析會再花一次錢（約 US$0.003）";
-const CONNECT_ERROR = "連不上本機服務。有先執行 `python -m api` 嗎？";
+// 金額是概估，寫在按鈕和提示上：讓使用者按之前就知道這一下會不會花錢。
+// 價格只在 common.js（ANALYZE_COST_USD、REMATCH_COST_USD），popup.html 不寫死 → 按鈕文字在這裡填。
+// （連不上服務的提示 CONNECT_ERROR 也在 common.js：收藏頁用同一句）
+const REANALYZE_HINT = `已在收藏；重新分析會再花一次錢（約 US$${ANALYZE_COST_USD}）`;
+rematchButton.textContent = `重新比對（約 US$${REMATCH_COST_USD}）`;
 
 // 分析中的標記（pending:<key>）多久以上算失效：分析約 15–25 秒，2 分鐘還沒結束 → 背景程式大概被 Chrome 停掉了，
 // finally 沒跑到、標記沒刪。不設期限的話，這頁會永遠顯示「分析中」、按鈕永遠不能按。
@@ -307,7 +310,7 @@ rematchButton.addEventListener("click", async () => {
   const profile = await getProfile();
   const record = currentKey ? await getJob(currentKey) : null;
   if (!profile || !record) {
-    // 小視窗開著時在別處（之後的收藏頁）刪了技能清單或這筆收藏
+    // 小視窗開著時在別處刪了技能清單或這筆收藏（例如在收藏頁按了「刪除」）
     showStatus("找不到技能清單或這筆收藏，關掉小視窗再打開試試", "error");
     return;
   }
@@ -330,6 +333,14 @@ rematchButton.addEventListener("click", async () => {
     rematchButton.disabled = false;
     button.disabled = false;
   }
+});
+
+// ---- 按「打開我的收藏」 ----
+
+// 收藏頁是擴充功能自己的頁面（collection.html）：tabs.create 打開它不需要 tabs 權限，manifest 不用改。
+// 分頁打開後小視窗會自己關掉，所以這裡不用再做別的。
+openCollectionButton.addEventListener("click", () => {
+  chrome.tabs.create({ url: chrome.runtime.getURL("collection.html") });
 });
 
 // ---- 讀分頁 ----
@@ -369,7 +380,7 @@ function renderCard(card, report, extra) {
   cardBox.appendChild(el("div", card.company ?? "（沒抽到公司）", "muted"));
 
   // 適合度：數字＋進度條。進度條只設 style.width，寬度是程式算出來的數字，不是頁面文字。
-  const pct = Math.max(0, Math.min(100, Math.round(card.fit * 100)));
+  const pct = fitPercent(card.fit);
   cardBox.appendChild(el("div", `適合度 ${pct}%`, "fit"));
   const bar = el("div", "", "bar");
   const fill = el("div");
@@ -389,14 +400,9 @@ function renderCard(card, report, extra) {
   cardBox.appendChild(el("div", `必備條件：有 ${c.have}｜部分 ${c.partial}｜缺 ${c.missing}`, "section"));
 
   // 最該補的必備技能：順序就是伺服器排好的優先順序，這裡不重排。
-  // 每一項標「缺」或「部分」（top_gap_status 和 top_gaps 同順序、同長度）：兩種要做的事不一樣（學新技能 vs 補作品）
+  // 每一項標「缺」或「部分」（格式在 common.js 的 gapItems，收藏頁的單份報告用同一個）
   if (card.top_gaps.length) {
-    const GAP_LABEL = { missing: "缺", partial: "部分" };
-    const gapItems = card.top_gaps.map((skill, i) => {
-      const label = GAP_LABEL[card.top_gap_status?.[i]];
-      return label ? `${skill}（${label}）` : skill;
-    });
-    cardBox.appendChild(listBlock("最該補的必備技能", gapItems));
+    cardBox.appendChild(listBlock("最該補的必備技能", gapItems(card.top_gaps, card.top_gap_status)));
   } else {
     cardBox.appendChild(el("div", "最該補的必備技能：沒有必備缺口", "section"));
   }

@@ -8,12 +8,14 @@ MV3 不允許的 inline script、卡片讀的欄位名稱和 SavedCard／Collect
 import json
 import re
 from pathlib import Path
+from typing import get_args
 
 import pytest
 
 from job_agent import service
 from job_agent.collected import clean_url
-from job_agent.dto import AnalyzedJob, CollectionReport, SavedCard
+from job_agent.dto import AnalyzedJob, CollectionReport, GapStat, SavedCard
+from job_agent.schemas import MatchResult, Status
 
 EXT = Path(__file__).resolve().parent.parent / "extension"
 API = "http://127.0.0.1:8765"
@@ -105,7 +107,7 @@ def test_popup_lookup_other_errors_have_hint():
 
 
 def test_manifest_version():
-    assert json.loads(read("manifest.json"))["version"] == "0.4.0"
+    assert json.loads(read("manifest.json"))["version"] == "0.5.0"
 
 
 # ---- W3-3 新增 ----
@@ -176,3 +178,149 @@ def test_background_js_keeps_alive_during_analysis():
     bg = read("background.js")
     assert "getPlatformInfo" in bg
     assert re.search(r"finally\s*\{[^}]*clearInterval\([^}]*clearPending\(", bg), "finally 裡要先 clearInterval 再 clearPending"
+
+
+# ---- W3-4：收藏頁（collection.html／collection.js） ----
+
+# collection.js 從 /v1/report 回應讀的欄位（像 CARD_FIELDS 的寫法）。改了這些 DTO 的欄位名稱 → 這裡失敗，提醒要一起改收藏頁。
+COLLECTION_FIELDS = [
+    (GapStat, ["skill", "status", "required_in", "preferred_in"]),
+    (SavedCard, ["key", "title", "company", "fit", "required_counts", "top_gaps", "top_gap_status", "rank", "results"]),
+    (MatchResult, ["skill", "required", "status", "reason", "matched_to", "evidence"]),
+    (CollectionReport, ["top_gaps", "strengths", "stale", "cards", "n_ranked"]),
+]
+
+
+def js_function(js: str, name: str) -> str:
+    """取出頂層函式的本體（從 function name( 到第一個行首的 }），和 reportRequest 那個測試同一個抓法。"""
+    match = re.search(rf"^(?:async )?function {name}\(.*?^\}}", js, flags=re.S | re.M)
+    assert match, f"應該有 function {name}"
+    return match.group(0)
+
+
+def test_collection_html_has_no_inline_script():
+    html = read("collection.html")
+    scripts = re.findall(r"<script\b([^>]*)>(.*?)</script>", html, flags=re.S | re.I)
+    # 剛好兩個外部檔、順序固定：collection.js 用到 common.js 定義的東西，common.js 要先載入
+    assert scripts == [(' src="common.js"', ""), (' src="collection.js"', "")]
+    assert not re.search(r"<[^>]+\son\w+\s*=", html, flags=re.I)
+
+
+def test_collection_js_endpoints():
+    """收藏頁只讀報告、重新比對、匯入 profile；不新收職缺、不花分析的錢 → 不能出現 analyze／import／lookup。"""
+    js = read("collection.js")
+    for used in ("/v1/report", "/v1/jobs/rematch", "/v1/profile/local"):
+        assert used in js, used
+    for unused in ("/v1/jobs/analyze", "/v1/jobs/import", "/v1/jobs/lookup"):
+        assert unused not in js, unused
+
+
+def test_collection_rematch_is_sequential():
+    """全部重新比對一份一份送（雲端版有每人上限，平行送可能一次打爆）：
+    rematch 的請求在 for 迴圈裡 await，整個檔案沒有 Promise.all 這類一次送出全部的寫法。"""
+    js = read("collection.js")
+    body = js_function(js, "rematchAll")
+    assert re.search(r"for \(.*?await apiPost\(\"/v1/jobs/rematch\"", body, flags=re.S), body
+    assert "Promise." not in js
+
+
+@pytest.mark.parametrize(
+    "model,field", [(m, f) for m, fields in COLLECTION_FIELDS for f in fields],
+    ids=lambda x: x if isinstance(x, str) else x.__name__,
+)
+def test_collection_fields_exist(model, field):
+    assert field in model.model_fields, f"{model.__name__} 沒有 {field}"
+    assert re.search(rf"\b{field}\b", read("collection.js")), f"collection.js 沒用到 {field}"
+
+
+def test_required_counts_keys_match_collection():
+    """和 test_required_counts_keys_match_popup 同一個理由：required_counts 的 key 不在 model_fields 裡，另外守。"""
+    js = read("collection.js")
+    for key in service.required_counts([]):
+        assert re.search(rf"\b{key}\b", js), f"collection.js 沒用到 required_counts 的 {key}"
+
+
+def test_status_labels_cover_all_statuses():
+    """common.js 的狀態中文標籤剛好涵蓋 schemas.Status：多一種狀態沒有標籤，畫面會顯示英文原字。"""
+    match = re.search(r"^const STATUS_LABEL = \{(.*?)\};", read("common.js"), flags=re.S | re.M)
+    assert match, "common.js 應該有 STATUS_LABEL"
+    assert set(re.findall(r"(\w+):", match.group(1))) == set(get_args(Status))
+
+
+def test_popup_opens_collection_page_without_new_permissions():
+    """打開收藏頁用 chrome.tabs.create＋擴充功能自己的網址：tabs.create 不需要 tabs 權限，權限集合不變。"""
+    popup = read("popup.js")
+    assert 'getURL("collection.html")' in popup
+    assert "chrome.tabs.create(" in popup
+    manifest = json.loads(read("manifest.json"))
+    assert set(manifest["permissions"]) == {"activeTab", "scripting", "storage"}
+    assert manifest["host_permissions"] == [f"{API}/*"]
+
+
+def test_collection_links_only_http_urls():
+    """守的是：職缺網址來自頁面（加入分析時的分頁網址），javascript:、data: 這類網址不能變成可以點的連結
+    （點下去會在擴充功能自己的頁面裡執行，那頁讀寫得到所有收藏和 token）。字串檢查三件事：
+    1. linkHref 只放行 http: 和 https:；
+    2. 整個檔案設 href 的地方只有一個，設的是 linkHref 的回傳值（不會有別的地方直接把網址塞進 href）；
+    3. 新分頁打開時帶 noopener（職缺頁拿不到 window.opener）。"""
+    js = read("collection.js")
+    body = js_function(js, "linkHref")
+    assert '"http:"' in body and '"https:"' in body
+    assert re.findall(r"\.href\s*=(?!=)\s*([^;\n]+)", js) == ["href"]
+    assert "const href = linkHref(" in js
+    assert 'setAttribute("href"' not in js
+    assert '"noopener noreferrer"' in js
+    assert '"_blank"' in js
+
+
+def test_common_js_remove_job():
+    """刪除收藏的函式在 common.js（storage 的名稱只在那裡）；收藏頁用它、用兩段式按鈕，不用 confirm 對話框。"""
+    assert "chrome.storage.local.remove(JOB_PREFIX + key)" in js_function(read("common.js"), "removeJob")
+    js = read("collection.js")
+    assert "removeJob(" in js
+    assert "confirm(" not in js
+
+
+# ---- W3-4 審查後的修改 ----
+
+def test_prices_only_in_common_js():
+    """估價只寫在 common.js（ANALYZE_COST_USD、REMATCH_COST_USD）：換模型只改一處。
+    其他擴充功能檔案（小視窗、收藏頁、背景程式的 .js 和 .html）都不能寫死 0.001、0.003；
+    掃整個 extension/ 而不只三個檔：之後新加的頁面也不能自己寫價格。"""
+    common = read("common.js")
+    assert re.search(r"^const ANALYZE_COST_USD = 0\.003;", common, flags=re.M)
+    assert re.search(r"^const REMATCH_COST_USD = 0\.001;", common, flags=re.M)
+    others = [p for p in sorted(EXT.iterdir()) if p.suffix in (".js", ".html") and p.name != "common.js"]
+    assert {"popup.html", "popup.js", "collection.js"} <= {p.name for p in others}
+    for path in others:
+        text = path.read_text(encoding="utf-8")
+        for price in ("0.001", "0.003"):
+            assert price not in text, f"{path.name} 寫死了 {price}"
+
+
+def test_collection_rematch_stops_on_hopeless_errors():
+    """連不上（0）、token 錯（401）、超過上限（429）→ 剩下的每一份都會一樣失敗 → 停，不再送；其他錯誤跳過、繼續。"""
+    js = read("collection.js")
+    match = re.search(r"^const REMATCH_STOP_STATUSES = new Set\(\[(.*?)\]\);", js, flags=re.M)
+    assert match, "collection.js 應該有 REMATCH_STOP_STATUSES"
+    assert {int(s) for s in re.findall(r"\d+", match.group(1))} == {0, 401, 429}
+    body = js_function(js, "rematchAll")
+    assert re.search(r"REMATCH_STOP_STATUSES\.has\(res\.status\)[^}]*break;", body, flags=re.S), body
+    assert "未處理" in body
+
+
+def test_collection_delete_ignores_double_click():
+    """刪除要按兩次：第一次之後 400 ms 內的第二下不算（連點兩下不會誤刪），3 秒內再按才刪。"""
+    js = read("collection.js")
+    assert re.search(r"^const DELETE_MIN_MS = 400;", js, flags=re.M)
+    assert re.search(r"^const DELETE_CONFIRM_MS = 3000;", js, flags=re.M)
+    assert "DELETE_MIN_MS" in js_function(js, "deleteButton")
+
+
+def test_collection_redraws_on_storage_changes():
+    """收藏頁聽 job:、profile、token 的變化（token 在小視窗貼好 → 收藏頁自己重畫，不用重新整理）。"""
+    js = read("collection.js")
+    match = re.search(r"^chrome\.storage\.onChanged\.addListener\(.*?^\}\);", js, flags=re.S | re.M)
+    assert match, "collection.js 應該在頂層聽 chrome.storage.onChanged"
+    for needle in ("JOB_PREFIX", '"profile"', '"token"', "CHANGE_DELAY_MS"):
+        assert needle in match.group(0), needle

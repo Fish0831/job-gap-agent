@@ -1,0 +1,71 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="utf-8">
+  <title>我的收藏｜job-gap-agent</title>
+  <!-- 樣式寫在這裡（MV3 允許 inline style）；程式只能放外部檔 common.js、collection.js（MV3 的 CSP 不允許 inline script）。
+       畫面上會變的內容全部由 collection.js 用 createElement＋textContent 放進下面的空容器。 -->
+  <style>
+    body { max-width: 980px; margin: 24px auto; padding: 0 16px; font: 14px/1.6 system-ui, "Microsoft JhengHei", sans-serif; color: #222; }
+    h1 { font-size: 20px; margin: 0 0 8px; }
+    h2 { font-size: 16px; margin: 28px 0 8px; padding-bottom: 4px; border-bottom: 1px solid #ddd; }
+    h3 { font-size: 14px; margin: 14px 0 4px; }
+    h4 { font-size: 13px; margin: 10px 0 2px; color: #555; }
+    [hidden] { display: none !important; }
+    table { width: 100%; border-collapse: collapse; }
+    th, td { padding: 4px 8px; border-bottom: 1px solid #eee; text-align: left; vertical-align: top; }
+    th { color: #555; font-weight: 600; white-space: nowrap; }
+    td.num { text-align: right; white-space: nowrap; }
+    td.nowrap { white-space: nowrap; }
+    td.actions { white-space: nowrap; }
+    td.actions button + button { margin-left: 4px; }
+    tr.detail > td { padding: 8px 12px 12px; background: #fafafa; }
+    ul { margin: 2px 0 8px; padding-left: 20px; }
+    button { padding: 4px 10px; font-size: 13px; cursor: pointer; }
+    button:disabled { cursor: default; }
+    button.danger { color: #b00020; border-color: #b00020; }
+    .muted { color: #777; }
+    .small { font-size: 12px; color: #777; }
+    .error { color: #b00020; }
+    .section { margin-top: 4px; font-weight: 600; }
+    #page-status:empty, #action-status:empty, #import-status:empty { display: none; }
+    #page-status, #action-status { margin: 8px 0; white-space: pre-wrap; }
+    #import-profile { margin-top: 8px; }
+    #import-status { margin-top: 4px; }
+  </style>
+</head>
+<body>
+  <h1>job-gap-agent</h1>
+  <!-- page-status：頁面狀態（沒有 token、讀報告失敗），每次重畫都會更新；
+       action-status：按鈕的結果（全部重新比對完成幾份），只有按鈕會改，重畫不會蓋掉 -->
+  <div id="page-status"></div>
+  <div id="action-status"></div>
+
+  <section id="overview" hidden>
+    <h2 id="overview-title"></h2>
+    <div id="overview-body"></div>
+  </section>
+
+  <section id="stale" hidden>
+    <h2>要重新比對</h2>
+    <div id="stale-body"></div>
+  </section>
+
+  <section id="jobs" hidden>
+    <h2>我的收藏</h2>
+    <div id="jobs-body"></div>
+  </section>
+
+  <section id="skills" hidden>
+    <h2>我的技能清單</h2>
+    <div id="skills-body"></div>
+    <button id="import-profile" class="mutate">從本機 profile.yaml 重新匯入</button>
+    <div id="import-status"></div>
+    <p id="skills-hint" class="small">改了技能名稱或別名，相關的收藏會出現在『要重新比對』；只補作品證據不用重新比對（免費）。</p>
+  </section>
+
+  <!-- common.js 一定要在前面：collection.js 用到它定義的 API、el()、儲存函式、狀態標籤 -->
+  <script src="common.js"></script>
+  <script src="collection.js"></script>
+</body>
+</html>
