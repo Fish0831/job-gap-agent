@@ -1,5 +1,5 @@
 // 小視窗（popup.js）、背景程式（background.js）和收藏頁（collection.js）共用的東西：
-// 連線、網址 key、瀏覽器儲存、收藏的格式、兩個畫面都要用的文字格式（狀態標籤、適合度 %）。
+// 連線、網址 key、瀏覽器儲存、收藏的格式、兩個畫面都要用的文字格式（狀態標籤、適合度 %、必備條件數量）。
 // 用一般的 <script src="common.js"> 在 popup.js／collection.js 前面載入（不用 ES module）：這裡的函式和常數就是全域的，
 // 兩邊直接呼叫。MV3 不允許 inline script，所以只能是外部檔。
 // 背景程式用 importScripts("common.js") 載入：背景沒有 document → 頂層程式碼不能碰 document／window
@@ -28,6 +28,12 @@ const STATUS_LABEL = { have: "有", partial: "部分", missing: "缺" };
 // 適合度 0–1 → 0–100 的整數。夾在 0–100：小視窗的進度條寬度直接用它，不能超出框。
 function fitPercent(fit) {
   return Math.max(0, Math.min(100, Math.round(fit * 100)));
+}
+
+// 必備條件的三種狀態數量（SavedCard.required_counts；「A 或 B」一組算一個，和適合度的分母一致）→「有 a｜部分 b｜缺 c」。
+// 小視窗的卡片和收藏頁的表格都用這一行；三個 key 名稱和 service.required_counts 一致由 tests/test_extension.py 守。
+function countsText(counts) {
+  return `有 ${counts.have}｜部分 ${counts.partial}｜缺 ${counts.missing}`;
 }
 
 // 「最該補」的每一項：技能（缺）或技能（部分）——兩種要做的事不一樣（學新技能 vs 補作品）。
@@ -83,7 +89,7 @@ function apiGet(path) {
 
 // ---- 收藏的 key：網址去掉追蹤參數 ----
 //
-// 規則和 Python 的 job_agent/collected.py clean_url 一樣；兩邊共用的測試案例在 tests/data/url_keys.json
+// 規則和 Python 的 job_agent/urls.py clean_url 一樣；兩邊共用的測試案例在 tests/data/url_keys.json
 // （pytest 用它檢查 Python；這裡照同一份寫，改規則時兩邊和那個檔案要一起改）。
 //   scheme 照舊、主機小寫、路徑去掉結尾 /、去掉 #片段、去掉追蹤參數（不分大小寫）、其他參數依 (名稱, 值) 排序。
 // 為什麼由瀏覽器算：打開小視窗時要先知道「這頁收過嗎」，這一步不連伺服器（沒收過的頁面網址不送出去）。

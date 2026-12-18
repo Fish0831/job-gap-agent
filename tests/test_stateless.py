@@ -11,7 +11,7 @@ import pytest
 
 from job_agent import extract, llm, market, service
 from job_agent import match as match_module
-from job_agent.collected import clean_url
+from job_agent.urls import clean_url
 from job_agent.dto import AnalyzedJob, CollectionReport, RematchResult, SavedJob
 from job_agent.llm import DEFAULT_MODEL, cost_of
 from job_agent.match import MappingResult, NotCached, StoredAnswer, match, match_from_answer

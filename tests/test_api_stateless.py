@@ -23,7 +23,7 @@ from api.main import (DUPLICATE_KEY_DETAIL, MAX_CHARS, MAX_REPORT_JOBS, MAX_RESU
 from api.security import server_token
 from job_agent import extract, llm, resume, service
 from job_agent import match as match_module
-from job_agent.collected import clean_url
+from job_agent.urls import clean_url
 from job_agent.resume import UnreadableFile, read_resume_bytes
 from job_agent.dto import SavedJob
 from job_agent.schemas import JobRequirements, Profile
@@ -94,7 +94,7 @@ def claude(fake):
 
 @pytest.fixture
 def http(tmp_path, monkeypatch, claude):
-    monkeypatch.chdir(tmp_path)   # profile.yaml、collected/、cache/ 都是相對路徑 → 有寫檔一定落在 tmp_path
+    monkeypatch.chdir(tmp_path)   # profile.yaml、cache/ 都是相對路徑 → 有寫檔一定落在 tmp_path
     # 空的同義詞表：repo 的表會變，測試不該跟著壞（match、service、resume 各自 import 了 load_synonyms）
     for module in (match_module, service, resume):
         monkeypatch.setattr(module, "load_synonyms", lambda: {})
@@ -197,7 +197,7 @@ def test_analyze_returns_job_and_writes_nothing(http, claude, tmp_path):
     assert body["answer"]["mapping"] == MAPPING and body["answer"]["fingerprint"]
     assert body["cost_usd"] > 0
     assert claude.calls == 2                                     # 拆解＋比對
-    assert files(tmp_path) == []                                 # 沒有 collected/、cache/、trajectories/、profile.yaml
+    assert files(tmp_path) == []                                 # 沒有 cache/、trajectories/、profile.yaml
 
 
 def test_analyze_too_short_422(http, claude, tmp_path):

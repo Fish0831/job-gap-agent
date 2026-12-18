@@ -12,7 +12,7 @@ from pathlib import Path
 
 from fastapi import Depends, Header, HTTPException, Request
 
-# 相對路徑（和 collected.COLLECTED_DIR 一樣）：在 repo 根目錄啟動；測試用 monkeypatch.chdir 換到 tmp_path。
+# 相對路徑（和 api.main.PROFILE_FILE 一樣）：在 repo 根目錄啟動；測試用 monkeypatch.chdir 換到 tmp_path。
 # .gitignore 已經排除 .jga/。
 TOKEN_FILE = Path(".jga/token")
 TOKEN_ENV = "JGA_TOKEN"

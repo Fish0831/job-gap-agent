@@ -276,7 +276,6 @@ function renderJobs(report, byKey) {
   const tbody = el("tbody");
   for (const card of report.cards) {
     const record = byKey.get(card.key);
-    const c = card.required_counts;
 
     // 單份報告放在這一列下面的一整列；第一次展開才組內容（收藏可能幾百份，每份十幾個技能）
     const detailRow = el("tr", "", "detail");
@@ -293,7 +292,7 @@ function renderJobs(report, byKey) {
       titleCell,
       el("td", card.company ?? "（沒抽到公司）"),
       el("td", `${fitPercent(card.fit)}%`, "num"),
-      el("td", `有 ${c.have}｜部分 ${c.partial}｜缺 ${c.missing}`, "nowrap"),
+      el("td", countsText(card.required_counts), "nowrap"),
       savedCell(record?.saved_at),
       actionsCell(card, detailRow, detailCell),
     );

@@ -104,7 +104,8 @@ def extract_requirements(
 ) -> tuple[JobRequirements, dict]:
     """讀職缺檔 → 拆解。同一份職缺拆過就直接讀快取，不再花錢、結果也固定。
     開頭有 `years:` 就用它當最低年資（像 role: 一樣不送給模型 → 不算進指紋、不重拆）。
-    save_trajectory=False：不存執行軌跡（收藏的職缺用，見 service.import_job）；預設存，市場樣本照舊。"""
+    save_trajectory=False：不存執行軌跡（原文不該在 trajectories/ 多留一份時用；service.analyze_page 呼叫
+    extract_from_text 也是這樣傳）；預設存，市場樣本照舊。"""
     model = model_for("extract")
     cache = cache_path(path, model)
     meta, body = read_job(path)

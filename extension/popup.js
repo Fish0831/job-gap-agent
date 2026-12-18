@@ -403,9 +403,8 @@ function renderCard(card, report, extra) {
   }
   cardBox.appendChild(el("div", rankLine, "muted"));
 
-  // 必備條件的三種狀態數量（「A 或 B」一組算一個，和 fit 的分母一致）
-  const c = card.required_counts;
-  cardBox.appendChild(el("div", `必備條件：有 ${c.have}｜部分 ${c.partial}｜缺 ${c.missing}`, "section"));
+  // 必備條件的三種狀態數量（格式在 common.js 的 countsText，收藏頁的表格用同一個）
+  cardBox.appendChild(el("div", `必備條件：${countsText(card.required_counts)}`, "section"));
 
   // 最該補的必備技能：順序就是伺服器排好的優先順序，這裡不重排。
   // 每一項標「缺」或「部分」（格式在 common.js 的 gapItems，收藏頁的單份報告用同一個）

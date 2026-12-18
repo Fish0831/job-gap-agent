@@ -16,7 +16,7 @@ import pytest
 
 from api.main import MAX_RESUME_BYTES
 from job_agent import service
-from job_agent.collected import clean_url
+from job_agent.urls import clean_url
 from job_agent.dto import AnalyzedJob, CollectionReport, GapStat, SavedCard
 from job_agent.resume import read_resume_bytes
 from job_agent.schemas import MatchResult, Status
@@ -76,12 +76,15 @@ def test_popup_html_has_no_inline_script():
 
 
 def test_required_counts_keys_match_popup():
-    """required_counts 是 dict，key 不在 JobCard.model_fields 裡 → 另外守：改了 key 名稱要一起改 popup.js。"""
+    """required_counts 是 dict，key 不在 SavedCard.model_fields 裡 → 另外守：改了 key 名稱要一起改擴充功能。
+    「有 a｜部分 b｜缺 c」只寫在 common.js 的 countsText（W3-7 從 popup.js、collection.js 搬過去）→ 檢查那個函式。
+    只看函式本體：common.js 的 STATUS_LABEL 也有這三個字，檢查整個檔案的話 countsText 寫錯也抓不到。"""
     keys = set(service.required_counts([]))
     assert keys == {"have", "partial", "missing"}
-    js = read("popup.js")
+    js = js_function(read("common.js"), "countsText")
     for key in keys:
-        assert re.search(rf"\b{key}\b", js), f"popup.js 沒用到 required_counts 的 {key}"
+        assert re.search(rf"\b{key}\b", js), f"common.js 的 countsText 沒用到 required_counts 的 {key}"
+    assert "countsText(" in read("popup.js"), "popup.js 應該用 common.js 的 countsText"
 
 
 def test_card_fields_exist_in_jobcard_and_popup():
@@ -95,7 +98,7 @@ def test_card_fields_exist_in_jobcard_and_popup():
 
 
 def test_popup_looks_up_current_page_on_open():
-    """小視窗改用無狀態 API（L8）：舊的 import／lookup 不再呼叫（W3-7 才刪後端），新的四個端點都有用到。
+    """小視窗改用無狀態 API（L8）：舊的 import／lookup 不再呼叫（後端已在 W3-7 刪掉），新的四個端點都有用到。
     analyze 由背景程式送（小視窗關掉也不會丟結果）→ 新端點檢查 popup.js＋background.js 合起來。"""
     popup = read("popup.js")
     for old in ("/v1/jobs/import", "/v1/jobs/lookup"):
@@ -238,10 +241,9 @@ def test_collection_fields_exist(model, field):
 
 
 def test_required_counts_keys_match_collection():
-    """和 test_required_counts_keys_match_popup 同一個理由：required_counts 的 key 不在 model_fields 裡，另外守。"""
-    js = read("collection.js")
-    for key in service.required_counts([]):
-        assert re.search(rf"\b{key}\b", js), f"collection.js 沒用到 required_counts 的 {key}"
+    """和 test_required_counts_keys_match_popup 同一個理由：required_counts 的 key 不在 model_fields 裡，另外守。
+    W3-7 起收藏頁改用 common.js 的 countsText（key 由上面那個測試檢查）→ 這裡確認收藏頁真的用它。"""
+    assert "countsText(card.required_counts)" in read("collection.js"), "collection.js 應該用 common.js 的 countsText"
 
 
 def test_status_labels_cover_all_statuses():

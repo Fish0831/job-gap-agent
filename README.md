@@ -35,15 +35,16 @@ python -m streamlit run app.py          # opens http://localhost:8501; reads ANT
 
 To deploy on Streamlit Community Cloud, point it at `app.py` and put `ANTHROPIC_API_KEY` (and optionally `DAILY_BUDGET_USD`) in the app's Secrets — never in the repo.
 
-## Local version (Chrome button)
+## Local version (Chrome extension)
 
-Runs on your own computer. While browsing job postings, press a Chrome button to collect the posting and match it against your own `profile.yaml`. The posting text is stored only on your machine, in `collected/`.
+Runs on your own computer. While browsing job postings, press the extension's button to match a posting against your own skill list. Your data stays in your browser (`chrome.storage`): the skill list and every saved posting (page text, extracted requirements, the model's matching answer). The local service only computes; it stores nothing.
 
 ```
-job page ─► Chrome button ─► local service (127.0.0.1:8765) ─► save to collected/ ─► extract ─► match profile.yaml ─► job card
+job page ─► extension ─► local service (127.0.0.1:8765): extract ─► match ─► result saved in the browser
+popup card / collection page ◄── POST /v1/report: fit, rank, gaps from the saved results (never calls Claude)
 ```
 
-You need: Python, `ANTHROPIC_API_KEY` in `.env`, and a `profile.yaml` (see `profile.example.yaml`).
+You need: Python and `ANTHROPIC_API_KEY` in `.env`.
 
 1. Start the local service. It prints a token:
 
@@ -52,30 +53,35 @@ You need: Python, `ANTHROPIC_API_KEY` in `.env`, and a `profile.yaml` (see `prof
    ```
 
 2. In Chrome, open `chrome://extensions`, turn on **Developer mode**, click **Load unpacked** and pick the `extension/` folder.
-3. Open a job posting page and click the extension's button.
-4. The first time, open **設定** (Settings) in the popup and paste the token.
-5. Press **加入分析** (Add to analysis). The card appears after about 15 seconds. Closing the popup does not stop the analysis.
-6. Next time you open the popup on a page you already analyzed, the card shows up right away ("之前分析過（沒有花錢）"), with no button press and no cost. The popup asks the local service `GET /v1/jobs/lookup?url=…`, which only reads saved results and never calls Claude.
+3. Click the extension's button. The first time, open **設定** (Settings) in the popup and paste the token.
+4. Add your skill list: **上傳履歷** (upload a resume; opens the collection page) or **從本機 profile.yaml 匯入** (import an existing `profile.yaml`, see `profile.example.yaml`).
+5. Open a job posting and press **加入分析** (Add to analysis). The card appears after about 15–25 seconds. Closing the popup does not stop the analysis.
+6. Next time you open the popup on a saved page, the card shows up right away, at no cost. The browser looks the page up in its own storage first, so pages you have not saved are never sent to the service.
 
-What the card shows:
+The popup card:
 
-- **Title / company** — extracted from the page by the model ("（沒抽到公司）" when no company was found).
-- **Fit (%)** — share of required conditions you meet: have = 1, partial = 0.5, missing = 0. "A or B" counts as one condition.
-- **Rank** — "在你收藏的 N 份裡排第 K": where this posting ranks by fit among your collected postings. Ranking uses only saved results and never calls Claude. Postings without a saved result for your current `profile.yaml` (for example after you renamed a skill) are left out and counted separately ("另有 M 份要重新分析"); press the button on those pages to analyze them again.
+- **Title / company**, **fit (%)** (share of required conditions you meet: have = 1, partial = 0.5, missing = 0; "A or B" counts as one condition) and **rank** among your saved postings.
 - **必備條件 (required)** — how many required conditions are have / partial / missing.
-- **最該補的必備技能 (top gaps)** — up to 5 required skills that are missing or only partial, in priority order (computed in code). Each one is marked （缺） missing or （部分） partial.
-- **會但沒有作品證據 (no evidence)** — skills you listed but cannot yet prove with a project in `profile.yaml`.
-- **Footer** — the collected job id (new or already collected), the date it was collected, what this press cost, and how long it took.
+- **最該補的必備技能 (top gaps)** — up to 5 required skills that are missing （缺） or only partial （部分）, in priority order (computed in code).
+- **會但沒有作品證據 (no evidence)** — skills you listed but cannot yet prove with a project.
+- **重新比對 (re-match)** — appears when you renamed a skill or alias and the saved answer no longer fits. It only re-runs matching; the posting is not extracted again.
+
+The collection page (**打開我的收藏**, open my collection):
+
+- **Overall report** — skills to work on first and your strongest skills, across your saved postings.
+- **要重新比對 (needs re-matching)** — postings whose saved answer no longer fits your skill list; one button re-matches them all. They are left out of the ranking until then.
+- **我的收藏 (my collection)** — all saved postings ranked by fit, with the full per-skill comparison, the saved date ("可能已下架" after 30 days) and delete.
+- **我的技能清單 (my skill list)** — upload a resume (`.pdf`, `.docx`, `.txt`, `.md`) to get a draft you review before using it, import `profile.yaml`, or restore the previous list.
 
 Privacy and security:
 
 - The service binds to `127.0.0.1` only, so other computers on the network cannot reach it.
 - Every request needs the token (`X-Token` header), and only the Chrome extension origin is accepted, so other web pages open in your browser cannot call it.
-- The extension uses `activeTab`: it can read a page only when you click its icon, and only that tab. Opening the popup sends only the tab's address (not the page text) to check for a saved card; the page text is read only when you press the button. It sends nothing anywhere except `127.0.0.1:8765`.
-- Collected postings are not written to `trajectories/` (no run traces).
-- `collected/` and `cache/` are git-ignored.
+- The extension uses `activeTab`: it can read a page only when you click its icon, and only that tab. The page text is read only when you press the button. It sends nothing anywhere except `127.0.0.1:8765`.
+- The service writes no files (no posting text, no run traces). Resumes are not stored either; only the skill list made from them, in your browser.
+- Older versions kept postings in `collected/` and their caches in `cache/match/` and `cache/c*_*.json`; these are no longer used, so you can delete them yourself.
 
-Cost: a new posting costs about **US$0.002–0.004** (extract + match). Pressing the button again on the same page costs $0 (both steps are cached). Opening the popup on an analyzed page and ranking always cost $0.
+Cost: a new posting costs about **US$0.002–0.004** (extract + match), re-matching about US$0.001, a resume draft about US$0.01. Opening the popup or the collection page always costs $0.
 
 ## How it works
 
