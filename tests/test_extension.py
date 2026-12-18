@@ -5,16 +5,20 @@ MV3 不允許的 inline script、卡片讀的欄位名稱和 SavedCard／Collect
 網址 key 的規則 Python 和 JS 一致、送報告時不帶職缺文字。
 """
 
+import inspect
 import json
+import math
 import re
 from pathlib import Path
 from typing import get_args
 
 import pytest
 
+from api.main import MAX_RESUME_BYTES
 from job_agent import service
 from job_agent.collected import clean_url
 from job_agent.dto import AnalyzedJob, CollectionReport, GapStat, SavedCard
+from job_agent.resume import read_resume_bytes
 from job_agent.schemas import MatchResult, Status
 
 EXT = Path(__file__).resolve().parent.parent / "extension"
@@ -107,7 +111,7 @@ def test_popup_lookup_other_errors_have_hint():
 
 
 def test_manifest_version():
-    assert json.loads(read("manifest.json"))["version"] == "0.5.0"
+    assert json.loads(read("manifest.json"))["version"] == "0.6.0"
 
 
 # ---- W3-3 新增 ----
@@ -324,3 +328,191 @@ def test_collection_redraws_on_storage_changes():
     assert match, "collection.js 應該在頂層聽 chrome.storage.onChanged"
     for needle in ("JOB_PREFIX", '"profile"', '"token"', "CHANGE_DELAY_MS"):
         assert needle in match.group(0), needle
+
+
+# ---- W3-5：收藏頁上傳履歷 → 技能清單草稿（L8，接 /v1/profile/draft） ----
+
+def top_level_functions(js: str) -> list[str]:
+    """所有頂層函式的本體（抓法和 js_function 一樣）。先去掉整行的 // 註解：說明文字裡提到的字不算「程式用到」。"""
+    code = re.sub(r"^\s*//.*$", "", js, flags=re.M)
+    return [m.group(0) for m in re.finditer(r"^(?:async )?function \w+\(.*?^\}", code, flags=re.S | re.M)]
+
+
+def test_collection_js_uses_profile_draft():
+    """收藏頁上傳履歷用 /v1/profile/draft。收藏頁仍然不新收職缺（沒有 analyze／import／lookup）由
+    test_collection_js_endpoints 守；這裡另外確認小視窗沒有自己收檔案、送履歷（上傳只做在收藏頁）。"""
+    assert "/v1/profile/draft" in read("collection.js")
+    assert "/v1/profile/draft" not in read("popup.js")
+    assert 'type="file"' not in read("popup.html")
+
+
+def test_resume_accept_matches_backend():
+    """前端讓人選的副檔名和後端支援的一致：collection.html 唯一一個檔案欄位的 accept 剛好是這四種，
+    每一種都寫在 resume.read_resume_bytes 裡（後端真的讀得了）；collection.js 檢查副檔名時讀同一個 accept，不另外寫一份。"""
+    inputs = re.findall(r"<input\b[^>]*\btype=\"file\"[^>]*>", read("collection.html"))
+    assert len(inputs) == 1, inputs
+    accept = re.search(r'\baccept="([^"]*)"', inputs[0])
+    assert accept and accept.group(1) == ".pdf,.docx,.txt,.md"
+    backend = inspect.getsource(read_resume_bytes)
+    for ext in accept.group(1).split(","):
+        assert f'"{ext}"' in backend, f"resume.read_resume_bytes 沒有處理 {ext}"
+    assert 'resumeInput.accept.split(",")' in read("collection.js")
+
+
+def test_collection_resume_size_limit_matches_api():
+    """5 MB 上限：collection.js 的 MAX_RESUME_BYTES 算出來和 api/main.py 的同一個數字；
+    副檔名和大小都在送出之前檢查（一定會被擋的不送）。"""
+    js = read("collection.js")
+    match = re.search(r"^const MAX_RESUME_BYTES = ([\d *]+);", js, flags=re.M)
+    assert match, "collection.js 應該有 MAX_RESUME_BYTES"
+    assert math.prod(int(n) for n in re.findall(r"\d+", match.group(1))) == MAX_RESUME_BYTES
+    body = js_function(js, "uploadResume")
+    send = body.index('apiPost("/v1/profile/draft"')
+    assert body.index("RESUME_EXTENSIONS.includes(") < send
+    assert body.index("file.size > MAX_RESUME_BYTES") < send
+
+
+def test_resume_base64_stays_out_of_storage():
+    """守的是：履歷內容（base64）不寫進瀏覽器、不印到 console（L8：瀏覽器只存轉出來的技能清單）。
+    簡單的字串檢查：
+    1. 出現 data_base64（組請求）、readAsDataURL（讀檔）的頂層函式裡，沒有 chrome.storage、setProfile、
+       replaceProfile、saveJob、console. 這些寫法；
+    2. 這兩個字只出現在這些頂層函式裡：不會藏在事件處理的匿名函式裡、躲過第 1 點的檢查；
+    3. 整個 collection.js 沒有 console.（履歷、職缺文字都不印）。"""
+    js = read("collection.js")
+    code = re.sub(r"^\s*//.*$", "", js, flags=re.M)
+    functions = top_level_functions(js)
+    for needle in ("data_base64", "readAsDataURL"):
+        holders = [f for f in functions if needle in f]
+        assert holders, f"collection.js 應該用到 {needle}"
+        assert sum(f.count(needle) for f in holders) == code.count(needle), f"{needle} 出現在頂層函式以外"
+        for body in holders:
+            for banned in ("chrome.storage", "setProfile", "replaceProfile", "saveJob", "console."):
+                assert banned not in body, f"用到 {needle} 的函式裡有 {banned}"
+    assert "console." not in js
+
+
+def test_profile_prev_and_draft_price_only_in_common_js():
+    """storage 名稱 profile_prev、草稿的估價數字都只寫在 common.js（和 job:、ANALYZE_COST_USD 同一個做法）：
+    掃整個 extension/（.js、.html、.json），之後新加的檔案也不能自己寫。收藏頁的說明文字用常數 PROFILE_DRAFT_COST_USD。"""
+    common = read("common.js")
+    assert '"profile_prev"' in common
+    assert re.search(r"^const PROFILE_DRAFT_COST_USD = 0\.01;.*估計值，W3-5 實測後更新", common, flags=re.M)
+    others = [p for p in sorted(EXT.iterdir()) if p.suffix in (".js", ".html", ".json") and p.name != "common.js"]
+    assert {"collection.html", "collection.js", "popup.js", "manifest.json"} <= {p.name for p in others}
+    for path in others:
+        text = path.read_text(encoding="utf-8")
+        assert "profile_prev" not in text, f"{path.name} 寫了 profile_prev"
+        assert not re.search(r"(?<![\d.])0\.01(?!\d)", text), f"{path.name} 寫死了 0.01"
+    assert "PROFILE_DRAFT_COST_USD" in read("collection.js")
+
+
+def test_collection_redraws_on_previous_profile_change():
+    """收藏頁也聽 profile_prev（「還原上一份技能清單」要跟著出現／消失），名稱用 common.js 的常數。"""
+    js = read("collection.js")
+    match = re.search(r"^chrome\.storage\.onChanged\.addListener\(.*?^\}\);", js, flags=re.S | re.M)
+    assert match, "collection.js 應該在頂層聽 chrome.storage.onChanged"
+    assert "PREV_PROFILE_ITEM" in match.group(0)
+    assert re.search(r'^const PREV_PROFILE_ITEM = "profile_prev";', read("common.js"), flags=re.M)
+
+
+def test_use_draft_keeps_previous_profile_and_redraws_once():
+    """「用這份技能清單」：目前的技能清單和草稿在同一次 set 寫進去（不會停在一半；只觸發一次 onChanged）；
+    還原是兩份互換、也是一次 set。這兩個動作都不自己呼叫 refresh()：onChanged 會重畫一次，再叫就重畫兩次。"""
+    common = read("common.js")
+    replace = js_function(common, "replaceProfile")
+    assert replace.count("chrome.storage.local.set(") == 1 and "PREV_PROFILE_ITEM" in replace
+    swap = js_function(common, "swapProfiles")
+    assert swap.count("chrome.storage.local.set(") == 1 and "PREV_PROFILE_ITEM" in swap
+    js = read("collection.js")
+    use = js_function(js, "useDraft")
+    assert "replaceProfile(" in use and "refresh(" not in use
+    restore = re.search(r'^restoreButton\.addEventListener\("click".*?^\}\);', js, flags=re.S | re.M)
+    assert restore, "collection.js 應該有還原按鈕的處理"
+    assert "swapProfiles(" in restore.group(0) and "refresh(" not in restore.group(0)
+
+
+def test_use_draft_needs_two_clicks_when_replacing():
+    """已經有技能清單時，「用這份技能清單」和刪除用同一個兩段式（400 ms 內的第二下不算、3 秒內再按才算）：
+    草稿是模型轉的、可能有錯，使用者手寫、補過證據的技能清單不能一按就被蓋掉。"""
+    js = read("collection.js")
+    body = js_function(js, "useDraftButton")
+    assert re.search(
+        r'if \(replacing\) \{\s*armTwoStep\(button, "再按一次確認取代目前的技能清單", DELETE_MIN_MS, DELETE_CONFIRM_MS,',
+        body,
+    ), body
+    helper = js_function(js, "armTwoStep")
+    assert "Date.now() - armedAt < minMs" in helper
+    assert "confirmMs)" in helper
+
+
+def test_popup_upload_resume_opens_collection_page():
+    """小視窗沒有技能清單時有「上傳履歷（打開我的收藏）」：和「打開我的收藏」共用同一個 openCollection
+    （getURL("collection.html") 整個 popup.js 只寫一次）。"""
+    box = re.search(r'<div id="profile-box"[^>]*>(.*?)</div>', read("popup.html"), flags=re.S)
+    assert box, "popup.html 應該有 profile-box"
+    assert 'id="upload-resume"' in box.group(1) and 'id="import-profile"' in box.group(1)
+    popup = read("popup.js")
+    assert popup.count('getURL("collection.html")') == 1
+    assert 'getURL("collection.html")' in js_function(popup, "openCollection")
+    assert 'uploadResumeButton.addEventListener("click", openCollection)' in popup
+    assert 'openCollectionButton.addEventListener("click", openCollection)' in popup
+
+
+def test_manifest_unchanged_by_resume_upload():
+    """上傳履歷不需要新權限：權限集合仍然剛好那三個，host_permissions、background 不變。"""
+    manifest = json.loads(read("manifest.json"))
+    assert set(manifest["permissions"]) == {"activeTab", "scripting", "storage"}
+    assert manifest["host_permissions"] == [f"{API}/*"]
+    assert manifest["background"] == {"service_worker": "background.js"}
+
+
+# ---- W3-5 審查後的修改 ----
+
+def test_resume_upload_does_not_send_original_filename():
+    """守的是：送 /v1/profile/draft 時不送原檔名（常有本人姓名；後端只用副檔名判斷格式），只送 "resume"＋副檔名。
+    字串檢查：uploadResume 裡送出的那一段（apiPost("/v1/profile/draft", {...})）沒有 file.name，
+    filename 是 "resume" + ext，而 ext 是從原檔名取出的副檔名（原檔名只在瀏覽器裡用）。"""
+    body = js_function(read("collection.js"), "uploadResume")
+    call = re.search(r'apiPost\("/v1/profile/draft", \{.*?\}\)', body, flags=re.S)
+    assert call, "uploadResume 應該送 /v1/profile/draft"
+    assert "file.name" not in call.group(0), call.group(0)
+    assert re.search(r'\bfilename: "resume" \+ ext\b', call.group(0)), call.group(0)
+    assert "const ext = fileExtension(file.name);" in body
+
+
+def test_replacing_profile_always_keeps_previous():
+    """取代技能清單就留上一份，不管是用草稿還是從 profile.yaml 匯入：
+    1. 收藏頁、小視窗的匯入都用 replaceProfile；收藏頁匯入成功時，原本有技能清單才提示「可以還原」；
+    2. 寫 profile 的只有 common.js 的 replaceProfile、swapProfiles：沒有 setProfile，其他檔案也不直接 set profile。"""
+    collection = read("collection.js")
+    imp = re.search(r'^importButton\.addEventListener\("click".*?^\}\);', collection, flags=re.S | re.M)
+    assert imp, "collection.js 應該有匯入按鈕的處理"
+    assert "const kept = await replaceProfile(" in imp.group(0)
+    assert 'kept ? KEPT_PREVIOUS_HINT : ""' in imp.group(0)
+    popup_import = re.search(r'^importButton\.addEventListener\("click".*?^\}\);', read("popup.js"), flags=re.S | re.M)
+    assert popup_import and "replaceProfile(" in popup_import.group(0)
+    assert "return Boolean(current);" in js_function(read("common.js"), "replaceProfile")
+    for name, js in all_js().items():
+        assert "setProfile" not in js, name
+        if name != "common.js":
+            assert not re.search(r"chrome\.storage\.local\.set\(\{\s*profile\b", js), name
+
+
+def test_collection_error_messages_are_chinese():
+    """收藏頁的錯誤對照表（照小視窗 ERROR_MESSAGES 的做法）：401、409、413、422、429、502 都有中文，
+    0（連不上）用 common.js 的 CONNECT_ERROR；502 是審查定的句子；伺服器的 detail 放下一行小字。
+    報告、全部重新比對、匯入、上傳履歷四個地方都走 errorInfo／showError：舊的 errorText（顯示「狀態碼 502（英文）」）不能留著。"""
+    js = read("collection.js")
+    table_ = re.search(r"^const ERROR_MESSAGES = \{(.*?)^\};", js, flags=re.S | re.M)
+    assert table_, "collection.js 應該有 ERROR_MESSAGES"
+    assert {int(k) for k in re.findall(r"^\s*(\d+):", table_.group(1), flags=re.M)} == {401, 409, 413, 422, 429, 502}
+    assert '502: "產生失敗，可以再試一次（沒有存任何東西）"' in table_.group(1)
+    info = js_function(js, "errorInfo")
+    assert "res.status === 0" in info and "CONNECT_ERROR" in info
+    assert 'setStatus(box, `${what}：${message}`, "error", detail)' in js_function(js, "showError")
+    assert "errorText" not in js
+    assert 'showError(pageStatus, "讀取報告失敗", res)' in js_function(js, "refresh")
+    assert "lastError = errorInfo(res);" in js_function(js, "rematchAll")
+    assert 'showError(skillsStatus, "匯入失敗", res)' in js
+    assert 'showError(skillsStatus, "上傳履歷失敗", res)' in js_function(js, "uploadResume")

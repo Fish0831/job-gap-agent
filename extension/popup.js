@@ -25,6 +25,7 @@ const cardBox = document.getElementById("card");
 const settings = document.getElementById("settings");
 const tokenInput = document.getElementById("token");
 const openCollectionButton = document.getElementById("open-collection");
+const uploadResumeButton = document.getElementById("upload-resume");
 
 // 金額是概估，寫在按鈕和提示上：讓使用者按之前就知道這一下會不會花錢。
 // 價格只在 common.js（ANALYZE_COST_USD、REMATCH_COST_USD），popup.html 不寫死 → 按鈕文字在這裡填。
@@ -219,7 +220,9 @@ importButton.addEventListener("click", async () => {
       showHttpError(res.status, res.data);
       return;
     }
-    await setProfile(res.data);
+    // 和收藏頁同一個入口（common.js 的 replaceProfile）：這個按鈕只在沒有技能清單時出現，平常不會留上一份；
+    // 但如果小視窗開著時別的分頁剛存了一份，那一份會留成上一份，不會被蓋掉
+    await replaceProfile(res.data);
     profileBox.hidden = true;
     showStatus(`已匯入技能清單（${res.data.skills?.length ?? 0} 個技能）。打開職缺頁，按「加入分析」。`);
     // 匯入前這頁可能已經收過（例如之前清掉了技能清單）→ 接著自動查一次。
@@ -242,7 +245,7 @@ button.addEventListener("click", async () => {
   const profile = await getProfile();
   if (!profile) {
     profileBox.hidden = false;
-    showStatus("先匯入技能清單，再按『加入分析』", "error");
+    showStatus("先上傳履歷或匯入技能清單，再按『加入分析』", "error");
     return;
   }
 
@@ -335,13 +338,18 @@ rematchButton.addEventListener("click", async () => {
   }
 });
 
-// ---- 按「打開我的收藏」 ----
+// ---- 按「打開我的收藏」、「上傳履歷（打開我的收藏）」 ----
 
 // 收藏頁是擴充功能自己的頁面（collection.html）：tabs.create 打開它不需要 tabs 權限，manifest 不用改。
 // 分頁打開後小視窗會自己關掉，所以這裡不用再做別的。
-openCollectionButton.addEventListener("click", () => {
+function openCollection() {
   chrome.tabs.create({ url: chrome.runtime.getURL("collection.html") });
-});
+}
+
+openCollectionButton.addEventListener("click", openCollection);
+// 上傳履歷做在收藏頁：小視窗打開檔案選擇視窗時，在某些系統上會失去焦點而關掉，選好的檔案就沒人收；
+// 收藏頁是一般分頁，不會這樣。沒有技能清單時收藏頁只顯示技能清單區，上傳按鈕就在那裡。
+uploadResumeButton.addEventListener("click", openCollection);
 
 // ---- 讀分頁 ----
 

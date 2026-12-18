@@ -28,10 +28,16 @@
     .small { font-size: 12px; color: #777; }
     .error { color: #b00020; }
     .section { margin-top: 4px; font-weight: 600; }
-    #page-status:empty, #action-status:empty, #import-status:empty { display: none; }
+    #page-status:empty, #action-status:empty, #skills-status:empty { display: none; }
     #page-status, #action-status { margin: 8px 0; white-space: pre-wrap; }
-    #import-profile { margin-top: 8px; }
-    #import-status { margin-top: 4px; }
+    .skills-actions { margin-top: 8px; }
+    .skills-actions button + button, .draft-actions button + button { margin-left: 4px; }
+    #upload-hint { margin: 4px 0 0; }
+    #skills-status { margin-top: 4px; }
+    #draft { margin-top: 12px; padding: 8px 12px 12px; border: 1px solid #ddd; border-radius: 6px; background: #fafafa; }
+    #draft h3 { margin-top: 4px; }
+    .draft-actions { margin-top: 10px; }
+    .draft-actions .small { margin-left: 8px; }
   </style>
 </head>
 <body>
@@ -59,8 +65,21 @@
   <section id="skills" hidden>
     <h2>我的技能清單</h2>
     <div id="skills-body"></div>
-    <button id="import-profile" class="mutate">從本機 profile.yaml 重新匯入</button>
-    <div id="import-status"></div>
+    <!-- class="mutate"：會換掉技能清單的按鈕，全部重新比對時不能按。上傳只產生草稿、不動瀏覽器裡的資料 → 不是 mutate -->
+    <div class="skills-actions">
+      <button id="upload-resume">上傳履歷</button>
+      <button id="import-profile" class="mutate">從本機 profile.yaml 重新匯入</button>
+      <button id="restore-profile" class="mutate" hidden>還原上一份技能清單</button>
+    </div>
+    <!-- 檔案選擇視窗由「上傳履歷」按鈕打開，input 本身藏起來。accept 和 job_agent/resume.py 支援的副檔名一樣
+         （tests/test_extension.py 守）；collection.js 檢查副檔名時讀這個 accept，不另外寫一份 -->
+    <input id="resume-file" type="file" accept=".pdf,.docx,.txt,.md" hidden>
+    <!-- 文字（含估價）由 collection.js 用 common.js 的 PROFILE_DRAFT_COST_USD 填：價格只寫在一個地方 -->
+    <p id="upload-hint" class="small"></p>
+    <!-- 技能清單區的按鈕（上傳、用草稿、還原、匯入）共用這一行狀態 -->
+    <div id="skills-status"></div>
+    <!-- 上傳履歷轉出來的草稿預覽；按「用這份技能清單」才存進瀏覽器 -->
+    <div id="draft" hidden></div>
     <p id="skills-hint" class="small">改了技能名稱或別名，相關的收藏會出現在『要重新比對』；只補作品證據不用重新比對（免費）。</p>
   </section>
 

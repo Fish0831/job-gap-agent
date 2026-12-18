@@ -48,6 +48,7 @@ const CONNECT_ERROR = "連不上本機服務。有先執行 `python -m api` 嗎�
 // 換模型（.env 的 EXTRACT_MODEL／MATCH_MODEL，或改 DEFAULT_MODEL）要跟著改這裡。
 const ANALYZE_COST_USD = 0.003; // 加入分析／重新分析：拆解＋比對
 const REMATCH_COST_USD = 0.001; // 重新比對：只有比對
+const PROFILE_DRAFT_COST_USD = 0.01; // 上傳履歷 → 技能清單草稿。估計值，W3-5 實測後更新
 
 // ---- 連線 ----
 
@@ -122,10 +123,14 @@ function urlKey(url) {
 
 // ---- 瀏覽器儲存（chrome.storage.local） ----
 //
-// 項目名稱：token、profile（技能清單）、每份收藏一個 job:<key>、分析中的標記 pending:<key>。
+// 項目名稱：token、profile（技能清單）、profile_prev（上一份技能清單）、每份收藏一個 job:<key>、分析中的標記 pending:<key>。
 // 為什麼一份收藏一個項目、不存成一個大物件：小視窗和收藏頁可能同時開著；存成一個大物件時，
 // 兩邊「讀出來 → 改 → 整個寫回去」會互相蓋掉對方剛寫的。一份一個項目，各寫各的。
 const JOB_PREFIX = "job:";
+// 上一份技能清單：收藏頁按「用這份技能清單」（上傳履歷轉出來的草稿）時，被取代的那一份移到這裡。
+// 只留一份：誤按「用這份」還救得回來（「還原上一份技能清單」），不做完整的版本紀錄。
+// 名稱只寫在這裡（和 JOB_PREFIX 一樣），收藏頁聽變化時用這個常數。
+const PREV_PROFILE_ITEM = "profile_prev";
 
 async function getToken() {
   const { token } = await chrome.storage.local.get("token");
@@ -137,8 +142,34 @@ async function getProfile() {
   return profile ?? null;
 }
 
-function setProfile(profile) {
-  return chrome.storage.local.set({ profile });
+async function getPreviousProfile() {
+  const items = await chrome.storage.local.get(PREV_PROFILE_ITEM);
+  return items[PREV_PROFILE_ITEM] ?? null;
+}
+
+// 存技能清單的唯一入口（用草稿、從 profile.yaml 匯入都走這裡）：取代技能清單就留上一份，不管新的是從哪裡來的。
+// 目前的先移到 profile_prev（沒有就不存，舊的 profile_prev 留著）。
+// 兩個項目放在同一次 set 寫進去：不會停在「profile_prev 寫了、profile 還沒換」的一半，
+// 收藏頁也只收到一次 onChanged、只重畫一次。
+// 回傳 true = 原本有技能清單、已經留成上一份（畫面據此提示「可以還原」）。
+async function replaceProfile(profile) {
+  const current = await getProfile();
+  const items = { profile };
+  if (current) items[PREV_PROFILE_ITEM] = current;
+  await chrome.storage.local.set(items);
+  return Boolean(current);
+}
+
+// 「還原上一份技能清單」：profile ↔ profile_prev 互換（再按一次就換回來）。
+// 兩份都有才換，回傳 true；少一份就不動、回傳 false（按鈕只在兩份都有時出現，這裡再擋一次：
+// 不會寫進 null，也不會把唯一的一份技能清單弄丟）。
+async function swapProfiles() {
+  const items = await chrome.storage.local.get(["profile", PREV_PROFILE_ITEM]);
+  const current = items.profile;
+  const previous = items[PREV_PROFILE_ITEM];
+  if (!current || !previous) return false;
+  await chrome.storage.local.set({ profile: previous, [PREV_PROFILE_ITEM]: current });
+  return true;
 }
 
 async function getJob(key) {

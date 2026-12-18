@@ -5,7 +5,8 @@
 // 資料都在瀏覽器（chrome.storage.local；存取函式在 common.js，先載入）：
 // - 打開頁面 → 讀 profile 和所有收藏 → POST /v1/report（不花錢）→ 由上到下畫出各區。
 // - 卡片只有 /v1/report 會組 → 這裡和小視窗顯示的一定一樣；適合度、排名、統計都不在 JS 裡算。
-// - 這頁不新收職缺（不呼叫 analyze）；唯一會花錢的是「全部重新比對」，按之前就把估計花費寫在按鈕上。
+// - 這頁不新收職缺（不呼叫 analyze）；會花錢的只有「全部重新比對」和「上傳履歷」，按之前就把估計花費寫在按鈕或提示上。
+// - 上傳履歷 → 技能清單草稿（POST /v1/profile/draft）：草稿只放在頁面的變數裡，使用者按「用這份技能清單」才存進瀏覽器。
 // 畫面一律 createElement＋textContent（common.js 的 el()）：職稱、公司、技能名稱、理由都來自職缺原文或模型，只當純文字。
 
 const pageStatus = document.getElementById("page-status");
@@ -21,7 +22,13 @@ const skillsSection = document.getElementById("skills");
 const skillsBody = document.getElementById("skills-body");
 const skillsHint = document.getElementById("skills-hint");
 const importButton = document.getElementById("import-profile");
-const importStatus = document.getElementById("import-status");
+const uploadButton = document.getElementById("upload-resume");
+const restoreButton = document.getElementById("restore-profile");
+const resumeInput = document.getElementById("resume-file");
+const uploadHint = document.getElementById("upload-hint");
+// 技能清單區的按鈕（上傳、用草稿、還原、匯入）共用這一行狀態：同一時間只會有一個結果要講，分好幾行會留著舊訊息
+const skillsStatus = document.getElementById("skills-status");
+const draftBox = document.getElementById("draft");
 
 const SECTIONS = [overviewSection, staleSection, jobsSection, skillsSection];
 
@@ -29,9 +36,18 @@ const SECTIONS = [overviewSection, staleSection, jobsSection, skillsSection];
 // 收藏超過幾天標「可能已下架」
 const OLD_AFTER_DAYS = 30;
 // 「刪除」按第一次之後，多久內再按才算確認
+// （「用這份技能清單」取代目前的技能清單也用這兩個：同樣是不能一按就做的事，兩種按鈕的手感要一樣）
 const DELETE_CONFIRM_MS = 3000;
 // 第一次按之後這段時間內的第二下不算確認：連點兩下（雙擊）不會一次就刪掉
 const DELETE_MIN_MS = 400;
+// 上傳履歷讓人選的副檔名 = collection.html 的 accept（只寫在那裡；和 job_agent/resume.py 支援的一致由 tests 守）
+const RESUME_EXTENSIONS = resumeInput.accept.split(",");
+// 履歷檔上限，和 api/main.py 的 MAX_RESUME_BYTES 同值（tests 守）。瀏覽器先擋：超過的不送，不用傳幾 MB 才被 413 擋下
+const MAX_RESUME_BYTES = 5 * 1024 * 1024;
+// 產生草稿大概要多久：寫在說明和「產生中」兩個地方
+const DRAFT_TIME = "20–60 秒";
+// 取代技能清單之後（用草稿、匯入 profile.yaml），原本有技能清單時的提示：上一份留著，可以換回來
+const KEPT_PREVIOUS_HINT = "原本那一份還留著：按「還原上一份技能清單」可以換回來";
 // 全部重新比對遇到這幾種錯誤就停：剩下的每一份都會一樣失敗，再送沒有意義
 // 0 = 連不上服務、401 = token 錯、429 = 超過使用上限（雲端版；再送只會一直被擋）
 const REMATCH_STOP_STATUSES = new Set([0, 401, 429]);
@@ -46,6 +62,9 @@ let refreshSeq = 0;
 let changeTimer = null;
 // 展開「看完整比對」的收藏 key：重畫（例如小視窗剛存了新的一份）之後照樣展開，看到一半不會被收起來。
 const expanded = new Set();
+// 上傳履歷轉出來、使用者還沒決定要不要用的草稿（ProfileDraft：profile、notes、cost_usd、seconds）；null = 沒有。
+// 只放在這個變數：重新整理頁面就沒了。沒確認的東西不算使用者的資料，不寫進 storage。
+let draft = null;
 
 // ---- 拿資料、重畫整頁 ----
 
@@ -60,6 +79,7 @@ async function refresh() {
 
   const token = await getToken();
   const profile = await getProfile();
+  const previous = await getPreviousProfile();
   const records = await listJobs();
   if (seq !== refreshSeq) return;
 
@@ -71,6 +91,8 @@ async function refresh() {
     return;
   }
   setStatus(pageStatus, "");
+  // 「還原上一份技能清單」：目前的和上一份都有才出現（common.js 的 swapProfiles 也是兩份都有才換）
+  restoreButton.hidden = !(profile && previous);
   if (!profile) {
     // 沒有技能清單就沒辦法比對：只顯示技能清單區的匯入按鈕
     renderSkills(null);
@@ -89,7 +111,7 @@ async function refresh() {
   if (seq !== refreshSeq) return;
   if (!res.ok || res.data === null) {
     // 報告拿不到也照樣顯示技能清單：它在瀏覽器裡，不用連伺服器
-    setStatus(pageStatus, `讀取報告失敗：${errorText(res)}`, "error");
+    showError(pageStatus, "讀取報告失敗", res);
     renderSkills(profile);
     showOnly([skillsSection]);
     return;
@@ -167,7 +189,7 @@ function renderStale(report, byKey) {
 // - 每份成功就馬上存（只換 answer，其他欄位和收藏日期不變，和小視窗的「重新比對」一樣）→ 中途關掉頁面，比對完的不會白花。
 // - 連不上、token 錯、超過上限（REMATCH_STOP_STATUSES）→ 直接停，剩下的不送；其他錯誤跳過這份、繼續下一份。
 // - 最後講完成、失敗（停下來的話再加未處理）幾份和原因，再重新拿一次報告、重畫整頁。
-// - 跑的時候這個按鈕、刪除、匯入都不能按：刪除或換技能清單會讓正在跑的那份對不上。
+// - 跑的時候這個按鈕、刪除、匯入、用草稿、還原都不能按（class mutate）：刪除或換技能清單會讓正在跑的那份對不上。
 async function rematchAll(keys, button) {
   if (rematching) return;
   const profile = await getProfile();
@@ -180,8 +202,8 @@ async function rematchAll(keys, button) {
   setStatus(actionStatus, "");
   let done = 0;
   let failed = 0;
-  let lastError = "";
-  let stopReason = ""; // 不是空字串 = 停下來了
+  let lastError = null; // { message, detail }（errorInfo 的格式）
+  let stopReason = null; // 不是 null = 停下來了（同樣的格式）
   let unprocessed = 0;
   try {
     for (const [i, key] of keys.entries()) {
@@ -191,13 +213,13 @@ async function rematchAll(keys, button) {
         if (!record) {
           // 開始之後在別的收藏頁分頁被刪掉了
           failed += 1;
-          lastError = "這份收藏已經被刪掉";
+          lastError = { message: "這份收藏已經被刪掉", detail: "" };
           continue;
         }
         const res = await apiPost("/v1/jobs/rematch", { requirements: record.requirements, profile });
         if (!res.ok || res.data === null) {
           failed += 1;
-          lastError = errorText(res);
+          lastError = errorInfo(res);
           if (REMATCH_STOP_STATUSES.has(res.status)) {
             stopReason = lastError;
             unprocessed = keys.length - (i + 1);
@@ -210,24 +232,35 @@ async function rematchAll(keys, button) {
       } catch {
         // storage 讀寫丟例外之類：當成這份失敗，不讓流程停在一半、按鈕一直不能按
         failed += 1;
-        lastError = "擴充功能內部錯誤";
+        lastError = { message: "擴充功能內部錯誤", detail: "" };
       }
     }
   } finally {
     rematching = false;
-    // 匯入按鈕是固定在頁面上的，重畫不會換掉它 → 自己打開；其他按鈕重畫時會重新做
+    // 匯入、還原按鈕是固定在頁面上的，重畫不會換掉它們 → 自己打開；其他按鈕（含草稿的「用這份」）重畫時會重新做
     importButton.disabled = false;
+    restoreButton.disabled = false;
   }
   await refresh();
+  // 原因（中文）一行小字，伺服器的 detail 再下一行
   if (stopReason) {
-    setStatus(actionStatus, `完成 ${done} 份、失敗 ${failed} 份、未處理 ${unprocessed} 份`, "error", `停下來的原因：${stopReason}`);
-  } else {
+    setStatus(
+      actionStatus,
+      `完成 ${done} 份、失敗 ${failed} 份、未處理 ${unprocessed} 份`,
+      "error",
+      `停下來的原因：${stopReason.message}`,
+      stopReason.detail,
+    );
+  } else if (failed) {
     setStatus(
       actionStatus,
       `完成 ${done} 份、失敗 ${failed} 份`,
-      failed ? "error" : "muted",
-      failed ? `最後一次失敗的原因：${lastError}` : "",
+      "error",
+      `最後一次失敗的原因：${lastError.message}`,
+      lastError.detail,
     );
+  } else {
+    setStatus(actionStatus, `完成 ${done} 份、失敗 0 份`);
   }
 }
 
@@ -333,33 +366,44 @@ function actionsCell(card, detailRow, detailCell) {
 }
 
 // 刪除：按第一次變成「再按一次確認刪除」，400 ms 之後、3 秒以內再按才刪；沒再按就變回「刪除」。
-// 刪了不能復原（伺服器沒有存，L8），兩段式按鈕比 confirm 對話框不打斷操作，也不會擋住其他分頁。
-// 400 ms 內的第二下不算：連點兩下（雙擊）的兩下間隔通常在這之內，不能一個動作就刪掉。
+// 刪了不能復原（伺服器沒有存，L8）。
 function deleteButton(key) {
   const button = el("button", "刪除", "mutate");
-  let armedAt = null; // 第一次按的時間（ms）；null = 還沒按，或已經過了 3 秒變回「刪除」
-  let timer = null;
-  button.addEventListener("click", async () => {
-    if (armedAt === null) {
-      armedAt = Date.now();
-      button.textContent = "再按一次確認刪除";
-      button.classList.add("danger");
-      timer = setTimeout(() => {
-        armedAt = null;
-        button.textContent = "刪除";
-        button.classList.remove("danger");
-      }, DELETE_CONFIRM_MS);
-      return;
-    }
-    // 太快的第二下：當成連點，維持「再按一次確認刪除」，3 秒的期限照原本的算
-    if (Date.now() - armedAt < DELETE_MIN_MS) return;
-    clearTimeout(timer);
-    button.disabled = true;
+  armTwoStep(button, "再按一次確認刪除", DELETE_MIN_MS, DELETE_CONFIRM_MS, async () => {
     expanded.delete(key);
     await removeJob(key);
     await refresh();
   });
   return button;
+}
+
+// 兩段式確認按鈕（刪除收藏、用草稿取代技能清單共用一份，兩種按鈕的規則不會改一個忘了另一個）：
+// 按第一次變成 armedText（紅字），minMs 之後、confirmMs 以內再按才執行 onConfirm；沒再按就變回原本的字。
+// 執行前先把按鈕關掉：onConfirm 要等 storage，這段時間再按不會執行第二次。
+// 兩段式按鈕比 confirm 對話框不打斷操作，也不會擋住其他分頁。
+// minMs 內的第二下不算：連點兩下（雙擊）的兩下間隔通常在這之內，不能一個動作就執行。
+function armTwoStep(button, armedText, minMs, confirmMs, onConfirm) {
+  const text = button.textContent;
+  let armedAt = null; // 第一次按的時間（ms）；null = 還沒按，或已經過了期限變回原本的字
+  let timer = null;
+  button.addEventListener("click", async () => {
+    if (armedAt === null) {
+      armedAt = Date.now();
+      button.textContent = armedText;
+      button.classList.add("danger");
+      timer = setTimeout(() => {
+        armedAt = null;
+        button.textContent = text;
+        button.classList.remove("danger");
+      }, confirmMs);
+      return;
+    }
+    // 太快的第二下：當成連點，維持 armedText，期限照原本的算
+    if (Date.now() - armedAt < minMs) return;
+    clearTimeout(timer);
+    button.disabled = true;
+    await onConfirm();
+  });
 }
 
 // 單份報告：頂部「最該補」（common.js 的 gapItems，和小視窗同一個格式），下面必備、加分兩段，
@@ -395,51 +439,248 @@ function matchNote(m) {
 
 // ---- 4. 我的技能清單：直接讀瀏覽器裡的 profile（不用連伺服器） ----
 
+// 草稿預覽也在這裡跟著重畫：預覽要和目前的技能清單比，目前的換了（例如在別的分頁匯入）預覽也要更新。
 function renderSkills(profile) {
+  renderDraft(profile);
   if (!profile) {
-    skillsBody.replaceChildren(el("p", "還沒有技能清單。", "muted"));
+    skillsBody.replaceChildren(el("p", "還沒有技能清單：上傳履歷，或從本機 profile.yaml 匯入。", "muted"));
     importButton.textContent = "從本機 profile.yaml 匯入";
     skillsHint.hidden = true;
     return;
   }
-  skillsBody.replaceChildren(
-    table(
-      ["技能", "熟練度", "別名", "證據"],
-      profile.skills.map((s) => [
-        s.name,
-        s.level,
-        (s.aliases ?? []).join(", "),
-        s.evidence?.length ? s.evidence.join(", ") : "無",
-      ]),
-    ),
-  );
+  skillsBody.replaceChildren(skillsTable(profile.skills));
   importButton.textContent = "從本機 profile.yaml 重新匯入";
   skillsHint.hidden = false;
 }
 
+// 技能表格：目前的技能清單和草稿預覽用同一個（欄位一樣，使用者才好對照）
+function skillsTable(skills) {
+  return table(
+    ["技能", "熟練度", "別名", "證據"],
+    skills.map((s) => [
+      s.name,
+      s.level,
+      (s.aliases ?? []).join(", "),
+      s.evidence?.length ? s.evidence.join(", ") : "無",
+    ]),
+  );
+}
+
 // 「從本機 profile.yaml（重新）匯入」：GET /v1/profile/local（不花錢）→ 存進瀏覽器 → 重新拿報告、重畫整頁。
-// 目前改技能清單的方式是改 profile.yaml 再匯入；小視窗的匯入按鈕只在沒有技能清單時出現，這裡隨時都能按。
+// 本機模式改技能清單的方式是改 profile.yaml 再匯入；小視窗的匯入按鈕只在沒有技能清單時出現，這裡隨時都能按。
+// 和「用這份技能清單」同一個入口（common.js 的 replaceProfile）：取代技能清單就留上一份，匯錯了也能還原。
 importButton.addEventListener("click", async () => {
   importButton.disabled = true;
-  setStatus(importStatus, "匯入中…");
+  setStatus(skillsStatus, "匯入中…");
   try {
     const res = await apiGet("/v1/profile/local");
     if (!res.ok || res.data === null) {
-      if (res.status === 409) {
-        // 409 有兩種：沒有檔案、檔案格式錯；伺服器的 detail 分得出來 → 放在下面一行小字
-        const detail = typeof res.data?.detail === "string" ? res.data.detail : "";
-        setStatus(importStatus, "本機還沒有可用的 profile.yaml", "error", detail);
-      } else {
-        setStatus(importStatus, `匯入失敗：${errorText(res)}`, "error");
-      }
+      // 409 有兩種：沒有檔案、檔案格式錯；伺服器的 detail 分得出來 → 放在下面一行小字
+      showError(skillsStatus, "匯入失敗", res);
       return;
     }
-    await setProfile(res.data);
-    setStatus(importStatus, `已匯入技能清單（${res.data.skills?.length ?? 0} 個技能）`);
+    const kept = await replaceProfile(res.data);
+    setStatus(
+      skillsStatus,
+      `已匯入技能清單（${res.data.skills?.length ?? 0} 個技能）`,
+      "muted",
+      kept ? KEPT_PREVIOUS_HINT : "",
+    );
     await refresh();
   } finally {
     // 全部重新比對開始了就維持不能按（那邊跑完會打開）
     importButton.disabled = rematching;
+  }
+});
+
+// ---- 上傳履歷 → 技能清單草稿（POST /v1/profile/draft，花錢）→ 預覽 → 使用者確認才存 ----
+// 做在收藏頁、不做在小視窗：小視窗打開檔案選擇視窗時，在某些系統上會失去焦點而關掉，選好的檔案就沒人收。
+
+// 說明文字：價格只在 common.js（PROFILE_DRAFT_COST_USD），collection.html 不寫死 → 在這裡填
+uploadHint.textContent =
+  `履歷會送到分析服務、由 Claude 轉成技能清單；不會存檔，瀏覽器也只存轉出來的技能清單。約 US$${PROFILE_DRAFT_COST_USD}、${DRAFT_TIME}。`;
+
+// 檔案選擇視窗由按鈕打開（input 藏起來：瀏覽器內建的「選擇檔案」樣式和這頁其他按鈕不一樣）
+uploadButton.addEventListener("click", () => resumeInput.click());
+
+resumeInput.addEventListener("change", () => {
+  const file = resumeInput.files[0];
+  // 清掉選擇：同一個檔案再選一次也會觸發 change（例如上次 502，再選同一份重送）
+  resumeInput.value = "";
+  if (file) uploadResume(file);
+});
+
+// 讀檔 → 送出 → 草稿放進 draft 變數、畫預覽（不存）。
+// 履歷內容（base64）只存在這個函式的區域變數裡：不寫進 storage、不印到 console，函式結束就沒了
+// （L8：瀏覽器只存轉出來的技能清單；tests/test_extension.py 守這個函式不碰 storage）。
+async function uploadResume(file) {
+  // 1. 先在瀏覽器檢查：一定會被伺服器擋的不送（不用等上傳完才知道，也不會為了一定失敗的請求傳幾 MB）
+  const ext = fileExtension(file.name);
+  if (!RESUME_EXTENSIONS.includes(ext)) {
+    setStatus(skillsStatus, `只支援 ${RESUME_EXTENSIONS.join("、")} 檔`, "error", "舊版 .doc 請另存成 .docx");
+    return;
+  }
+  if (file.size > MAX_RESUME_BYTES) {
+    const mb = (file.size / 1024 / 1024).toFixed(1);
+    setStatus(skillsStatus, `檔案太大（${mb} MB），上限 ${MAX_RESUME_BYTES / 1024 / 1024} MB`, "error");
+    return;
+  }
+
+  // 等待時按鈕不能按：再選一次會再送一次、再花一次錢
+  uploadButton.disabled = true;
+  uploadButton.textContent = "產生中…";
+  setStatus(skillsStatus, `產生中…（約 ${DRAFT_TIME}），這一頁不要關`);
+  try {
+    // 2. 讀成 base64
+    let dataBase64;
+    try {
+      dataBase64 = await readFileBase64(file);
+    } catch {
+      // 選好之後檔案被移走、改名或改了內容，瀏覽器就讀不到
+      setStatus(skillsStatus, "讀不到這個檔案，重新選一次", "error");
+      return;
+    }
+
+    // 3. 送出。檔名只送 "resume"＋副檔名：原檔名常有本人姓名，後端只用副檔名判斷格式（原檔名只留在瀏覽器裡）
+    const res = await apiPost("/v1/profile/draft", { filename: "resume" + ext, data_base64: dataBase64 });
+    if (!res.ok || res.data === null) {
+      showError(skillsStatus, "上傳履歷失敗", res);
+      return;
+    }
+
+    // 4. 成功：不馬上存，先給使用者看（草稿是模型轉的，可能有錯）
+    draft = res.data;
+    renderDraft(await getProfile());
+    setStatus(
+      skillsStatus,
+      `草稿好了（這次 US$${draft.cost_usd.toFixed(4)}、${draft.seconds.toFixed(1)} 秒）。看過下面的內容，按「用這份技能清單」才會存。`,
+    );
+  } finally {
+    uploadButton.disabled = false;
+    uploadButton.textContent = "上傳履歷";
+  }
+}
+
+// FileReader.readAsDataURL 給 "data:<類型>;base64,<內容>" → 取逗號後面那段（伺服器收純 base64）。
+// 用瀏覽器內建的 readAsDataURL、不自己把 ArrayBuffer 轉 base64：幾 MB 的檔案用 String.fromCharCode(...陣列) 會超過參數上限。
+function readFileBase64(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const dataUrl = reader.result;
+      resolve(dataUrl.slice(dataUrl.indexOf(",") + 1));
+    };
+    reader.onerror = () => reject(reader.error);
+    reader.readAsDataURL(file);
+  });
+}
+
+// 副檔名（含點、小寫），和 resume.py 的 Path(filename).suffix.lower() 同一個意思；沒有點 → 空字串
+function fileExtension(name) {
+  const dot = name.lastIndexOf(".");
+  return dot === -1 ? "" : name.slice(dot).toLowerCase();
+}
+
+// 草稿預覽，畫在技能清單區的 #draft 框裡。current：瀏覽器裡目前的技能清單（沒有 = null），
+// 用來比差異、決定「用這份」要不要兩段式確認。沒有草稿 → 收掉框。
+function renderDraft(current) {
+  if (!draft) {
+    draftBox.replaceChildren();
+    draftBox.hidden = true;
+    return;
+  }
+  const { profile, notes } = draft;
+  const parts = [el("h3", `技能清單草稿（${profile.skills.length} 個技能、${profile.evidence.length} 個作品）`)];
+  // notes：程式清理了什麼（去掉軟實力、合併重複…），使用者才知道哪些不是模型原本的回答
+  if (notes.length) {
+    const list = el("ul", "", "small");
+    for (const note of notes) list.appendChild(el("li", note));
+    parts.push(el("div", "程式整理過的地方：", "small"), list);
+  }
+  parts.push(
+    profile.skills.length ? skillsTable(profile.skills) : el("p", "沒有轉出任何技能", "muted"),
+    el("h4", `作品（${profile.evidence.length}）`),
+    profile.evidence.length
+      ? table(["id", "類型", "說明"], profile.evidence.map((e) => [e.id, e.type, e.summary]))
+      : el("p", "沒有", "muted"),
+  );
+  if (current) parts.push(el("p", skillDiffText(current.skills, profile.skills)));
+
+  const actions = el("div", "", "draft-actions");
+  actions.append(useDraftButton(profile, current !== null), discardDraftButton());
+  if (current) {
+    actions.appendChild(
+      el("span", "會取代目前的技能清單；技能名稱或別名不同的收藏會出現在『要重新比對』", "small"),
+    );
+  }
+  parts.push(actions);
+  draftBox.replaceChildren(...parts);
+  draftBox.hidden = false;
+}
+
+// 「新增 x 個、拿掉 y 個技能（以名稱比）」：名稱照原樣比（大小寫不同也算不同），因為比對指紋算的也是原字串。
+// 只是一行概覽；哪幾份收藏真的要重新比對，存了之後由 /v1/report 算。
+function skillDiffText(currentSkills, draftSkills) {
+  const before = new Set(currentSkills.map((s) => s.name));
+  const after = new Set(draftSkills.map((s) => s.name));
+  const added = [...after].filter((name) => !before.has(name)).length;
+  const removed = [...before].filter((name) => !after.has(name)).length;
+  return `和目前的技能清單比：新增 ${added} 個、拿掉 ${removed} 個技能（以名稱比）`;
+}
+
+// 「用這份技能清單」。已經有技能清單時要按兩次（和刪除同一個兩段式）：草稿是模型轉的、可能有錯，
+// 使用者手寫、補過證據的技能清單比較準，不能一按就被蓋掉。沒有技能清單時沒有東西會被蓋掉 → 按一次就好。
+// class mutate：全部重新比對時不能按（換技能清單會讓正在跑的那份對不上）；
+// 草稿剛好在比對途中產生 → 一畫出來就不能按（rematchAll 開始時只關掉當時已經在頁面上的按鈕）。
+function useDraftButton(profile, replacing) {
+  const button = el("button", "用這份技能清單", "mutate");
+  button.disabled = rematching;
+  if (replacing) {
+    armTwoStep(button, "再按一次確認取代目前的技能清單", DELETE_MIN_MS, DELETE_CONFIRM_MS, () => useDraft(profile));
+  } else {
+    button.addEventListener("click", () => {
+      button.disabled = true;
+      return useDraft(profile);
+    });
+  }
+  return button;
+}
+
+// 存進瀏覽器：目前的技能清單移到「上一份」、草稿變成目前的（common.js 的 replaceProfile，一次寫完）→ 收掉預覽。
+// 不在這裡呼叫 refresh()：storage 的變化會觸發 onChanged → 重新拿報告、重畫一次；這裡再叫一次就重畫兩次。
+// 「可以還原」的提示看 replaceProfile 的回傳（存的那一刻有沒有留上一份），不看畫預覽時的狀態。
+async function useDraft(profile) {
+  const kept = await replaceProfile(profile);
+  draft = null;
+  renderDraft(null);
+  setStatus(skillsStatus, `已存好技能清單（${profile.skills.length} 個技能）`, "muted", kept ? KEPT_PREVIOUS_HINT : "");
+}
+
+// 丟掉草稿：只清掉頁面上的變數；瀏覽器裡沒有存過任何東西 → 不用確認
+function discardDraftButton() {
+  const button = el("button", "不要，丟掉草稿");
+  button.addEventListener("click", () => {
+    draft = null;
+    renderDraft(null);
+    setStatus(skillsStatus, "已丟掉草稿（沒有存任何東西）");
+  });
+  return button;
+}
+
+// 「還原上一份技能清單」：目前的和上一份互換（common.js 的 swapProfiles）。
+// 不用兩段式：互換再按一次就換回來，不會弄丟任何一份。
+// 重畫交給 storage 的變化（onChanged），不在這裡呼叫 refresh()（理由同 useDraft）。
+restoreButton.addEventListener("click", async () => {
+  restoreButton.disabled = true;
+  try {
+    if (await swapProfiles()) {
+      setStatus(skillsStatus, "已還原上一份技能清單；再按一次可以換回來");
+    } else {
+      setStatus(skillsStatus, "找不到上一份技能清單（可能在別的分頁換過了）", "error");
+    }
+  } finally {
+    // 全部重新比對開始了就維持不能按（那邊跑完會打開）
+    restoreButton.disabled = rematching;
   }
 });
 
@@ -449,21 +690,40 @@ function statusText(status) {
   return STATUS_LABEL[status] ?? status;
 }
 
-// 狀態列：一行主要訊息，需要時下面再加一行小字；message 空字串 = 清空（CSS :empty 會藏起來）
-function setStatus(box, message, cls = "muted", detail = "") {
+// 狀態列：一行主要訊息，需要時下面再加幾行小字（空字串的不加）；message 空字串 = 清空（CSS :empty 會藏起來）
+function setStatus(box, message, cls = "muted", ...details) {
   box.className = cls;
   box.replaceChildren();
   if (message) box.appendChild(el("div", message));
-  if (detail) box.appendChild(el("div", detail, "small"));
+  for (const detail of details) if (detail) box.appendChild(el("div", detail, "small"));
 }
 
-// 請求失敗的一句話：連不上、token 錯講下一步怎麼做；其他給狀態碼＋伺服器的 detail
-// （detail 只在是字串時放：FastAPI 格式錯誤的 detail 是物件陣列，給開發者看的）
-function errorText(res) {
-  if (res.status === 0) return CONNECT_ERROR;
-  if (res.status === 401) return "token 不對，在小視窗的『設定』重新貼上";
-  const detail = typeof res.data?.detail === "string" ? `（${res.data.detail}）` : "";
-  return `狀態碼 ${res.status}${detail}`;
+// ---- 錯誤對照表（和小視窗的 ERROR_MESSAGES 同一種做法：中文寫下一步怎麼做） ----
+// 這頁的四種請求（報告、全部重新比對、從 profile.yaml 匯入、上傳履歷）共用這一張：
+// 呼叫端在前面加「哪件事失敗」，這裡只講原因和下一步，所以每一句在四種情況下都要說得通。
+// 0（連不上）用 common.js 的 CONNECT_ERROR（小視窗同一句）；409 只有匯入會遇到（本機沒有可用的 profile.yaml）。
+const ERROR_MESSAGES = {
+  401: "token 不對，在小視窗的『設定』重新貼上",
+  409: "本機還沒有可用的 profile.yaml（技能檔），先建立或修正它再匯入",
+  413: "送出的資料太大",
+  422: "送出的內容伺服器沒辦法處理",
+  429: "超過使用上限，晚一點再試",
+  502: "產生失敗，可以再試一次（沒有存任何東西）",
+};
+
+// 請求失敗 → { message：中文一句話, detail：伺服器回的 detail（多半是英文，畫面上放在下面一行小字） }。
+// detail 只在是字串時放：回應不是 JSON 時 data 是 null；FastAPI 格式錯誤的 detail 是物件陣列，給開發者看的。
+function errorInfo(res) {
+  if (res.status === 0) return { message: CONNECT_ERROR, detail: "" };
+  const message = ERROR_MESSAGES[res.status] ?? `發生錯誤（狀態碼 ${res.status}）`;
+  const detail = typeof res.data?.detail === "string" ? res.data.detail : "";
+  return { message, detail };
+}
+
+// 「〇〇失敗：中文原因」＋下一行小字放伺服器的 detail
+function showError(box, what, res) {
+  const { message, detail } = errorInfo(res);
+  setStatus(box, `${what}：${message}`, "error", detail);
 }
 
 // 表格：每一格都是字串（放 textContent）
@@ -490,11 +750,14 @@ function tableOf(headers, tbody) {
 // ---- 即時更新：小視窗或背景程式剛存了新的一份、技能清單換了、token 貼好了 → 重畫 ----
 // 第一次變化後等 500 ms 重畫一次，這段時間內的其他變化併進同一次（例如連續存好幾份）。
 // 全部重新比對進行中不重畫：每存一份就會有一次變化；rematchAll 跑完自己會重畫。
-// 聽 job:、profile、token：token 只在小視窗貼，貼好這頁就自己重畫，不用重新整理。
+// 聽 job:、profile、上一份技能清單（PREV_PROFILE_ITEM）、token：token 只在小視窗貼，貼好這頁就自己重畫，不用重新整理；
+// 上一份變了 →「還原上一份技能清單」要跟著出現／消失（storage 名稱只寫在 common.js，這裡用它的常數）。
+// 「用這份技能清單」、「還原」只靠這裡重畫：兩個項目一次寫進去 → 一次變化 → 重畫一次。
 // pending:（分析中的標記）不影響這頁的內容 → 不聽。
 chrome.storage.onChanged.addListener((changes, area) => {
   if (area !== "local" || rematching || changeTimer !== null) return;
-  const relevant = (name) => name.startsWith(JOB_PREFIX) || name === "profile" || name === "token";
+  const relevant = (name) =>
+    name.startsWith(JOB_PREFIX) || name === "profile" || name === PREV_PROFILE_ITEM || name === "token";
   if (!Object.keys(changes).some(relevant)) return;
   changeTimer = setTimeout(() => {
     changeTimer = null;
