@@ -1,6 +1,6 @@
 """③ 比對：JobRequirements + Profile → list[MatchResult]。
 
-A. 整理（程式）       去掉軟實力 → 同義詞表換成統一名稱（normalize.py）→ 同一個技能只留一筆，有必備就算必備
+A. 整理（程式）       去掉軟實力、語言要求 → 同義詞表換成統一名稱（normalize.py）→ 同一個技能只留一筆，有必備就算必備
                      →「A 或 B」群組剩不到 2 個成員就取消（anyof.py）
 B. 名稱完全對上（程式） 職缺技能 = profile 的 name 或 aliases（寫法差異、同義詞都算）→ 不呼叫 LLM
 C. 語意對應（LLM）     剩下的一次丟給 Claude：對應到哪個 profile 技能、same / related / none
@@ -23,7 +23,7 @@ from pydantic import BaseModel, Field
 
 from job_agent.anyof import normalize_groups
 from job_agent.llm import call_structured, model_for
-from job_agent.normalize import canonical, drop_soft, key, load_synonyms, unify
+from job_agent.normalize import canonical, drop_languages, drop_soft, key, load_synonyms, unify
 from job_agent.schemas import JobRequirements, MatchResult, Profile, ProfileSkill, Requirement
 
 Relation = Literal["same", "related", "none"]
@@ -218,8 +218,10 @@ def decide(req: Requirement, skill: ProfileSkill | None, how: str, reason: str) 
 def _prepare(job: JobRequirements, profile: Profile,
              synonyms: dict[str, str]) -> tuple[list[Requirement], dict[str, ProfileSkill], list[Requirement]]:
     """A、B 段：整理職缺技能 → 名稱完全對上。回傳（整理後的需求, 名稱對上的, 要問模型的）。
-    match() 和 match_from_answer() 共用 → 兩邊要問的技能（也就是 user 字串和指紋）一定一樣。"""
-    reqs = normalize_groups(dedupe(unify(drop_soft(job.requirements), synonyms)))
+    match() 和 match_from_answer() 共用 → 兩邊要問的技能（也就是 user 字串和指紋）一定一樣。
+    語言要求（L5）在這裡拿掉：不問模型、不進比對結果 → 不算適合度、不進缺口和市場統計（卡片另外列，見 service._saved_card）。
+    沒有語言要求的職缺，drop_languages 原樣回傳 → 要問的技能和指紋都和以前一樣。"""
+    reqs = normalize_groups(dedupe(unify(drop_languages(drop_soft(job.requirements)), synonyms)))
     matched, unmatched = exact_match(reqs, profile, synonyms)
     return reqs, matched, unmatched
 

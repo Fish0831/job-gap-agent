@@ -17,16 +17,33 @@ from typing import Callable
 
 from job_agent import urls
 from job_agent.anyof import best, conditions
-from job_agent.dto import AnalyzedJob, CollectionReport, GapStat, ProfileDraft, RematchResult, SavedCard, SavedJob
+from job_agent.dto import (
+    AnalyzedJob,
+    CollectionReport,
+    GapStat,
+    LanguageRequirement,
+    ProfileDraft,
+    RematchResult,
+    SavedCard,
+    SavedJob,
+)
 from job_agent.extract import extract_from_text
 from job_agent.market import Run, SkillStat, aggregate, job_fit, rank_jobs, strengths, top_gaps
 from job_agent.match import NotCached, match, match_from_answer
-from job_agent.normalize import load_synonyms, short_company
+from job_agent.normalize import (
+    canonical,
+    drop_languages,
+    drop_soft,
+    key,
+    language_requirements,
+    load_synonyms,
+    short_company,
+)
 from job_agent.pagetext import clean_page_text
 from job_agent.pipeline import analyze
 from job_agent.report import TOP_N, gaps
 from job_agent.resume import profile_from_text, read_resume_bytes
-from job_agent.schemas import JobRequirements, MatchResult, Profile
+from job_agent.schemas import JobRequirements, MatchResult, Profile, Requirement
 
 STEPS = ("read", "profile", "match")  # on_step 會依序收到的代號
 
@@ -115,6 +132,20 @@ def no_evidence(results: list[MatchResult]) -> list[str]:
     return [m.skill for m in results if m.required and lacks(m)] + [m.skill for m in results if not m.required and lacks(m)]
 
 
+def languages(requirements: list[Requirement]) -> list[LanguageRequirement]:
+    """卡片另外列的語言要求（L5）：normalize.language_requirements 挑出來，照拆解的順序；
+    同一份職缺重複的只留一個、必備優先（和 match.dedupe 同一個做法：位置照第一次出現，內容換成必備那一筆）。
+    「重複」用 is_language 同一套寫法比較（去括號＋key）：「English」和「English (Fluent)」算同一個，
+    留下的名稱照原樣（括號裡常寫程度，例如 English (Fluent)，對使用者有用）。
+    不同名稱（English 和 English Proficiency）不合併：要合併得有一張語言對照表，現在先另外列就好。"""
+    kept: dict[str, Requirement] = {}
+    for r in language_requirements(requirements):
+        k = key(canonical(r.skill, {}))
+        if k not in kept or (r.required and not kept[k].required):
+            kept[k] = r
+    return [LanguageRequirement(skill=r.skill, required=r.required) for r in kept.values()]
+
+
 # ===== 無狀態（L8，W3 起）：不讀、不寫任何檔案 =====
 # 資料（profile、收藏的職缺、比對回答）存在使用者的瀏覽器，每次請求帶上來，算完就丟。
 # 不碰 cache/、profile.yaml、trajectories/：本機版和雲端試用版跑同一份程式，結果一定一樣，
@@ -161,9 +192,12 @@ def rematch(requirements: JobRequirements, profile: Profile, client=None) -> Rem
 
 
 def _saved_card(run: Run, rank: int) -> SavedCard:
-    """一份收藏的卡片。欄位全部用現成的函式算（job_fit、required_counts、no_evidence、report.gaps、short_company），
-    卡片只在這裡組 → 小視窗和收藏頁顯示的一定一樣。"""
+    """一份收藏的卡片。欄位全部用現成的函式算（job_fit、required_counts、no_evidence、report.gaps、short_company、languages），
+    卡片只在這裡組 → 小視窗和收藏頁顯示的一定一樣。
+    required、preferred 和 results 同一個規則（match._prepare 的前兩步：drop_soft 再 drop_languages）→ 不含軟實力、語言要求，
+    卡片上的技能清單和比對結果是同一批；語言要求另外放 languages。這裡只是顯示，不送給模型 → 不影響指紋。"""
     top = [m for m in gaps(run.results) if m.required][:TOP_N]
+    skills = drop_languages(drop_soft(run.job.requirements))
     return SavedCard(
         key=run.job_id,
         title=run.job.title,
@@ -173,8 +207,9 @@ def _saved_card(run: Run, rank: int) -> SavedCard:
         top_gaps=[m.skill for m in top],
         top_gap_status=[m.status for m in top],
         no_evidence=no_evidence(run.results),
-        required=[r.skill for r in run.job.requirements if r.required],
-        preferred=[r.skill for r in run.job.requirements if not r.required],
+        required=[r.skill for r in skills if r.required],
+        preferred=[r.skill for r in skills if not r.required],
+        languages=languages(run.job.requirements),
         rank=rank,
         results=run.results,
     )

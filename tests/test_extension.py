@@ -17,7 +17,7 @@ import pytest
 from api.main import MAX_RESUME_BYTES
 from job_agent import service
 from job_agent.urls import clean_url
-from job_agent.dto import AnalyzedJob, CollectionReport, GapStat, SavedCard
+from job_agent.dto import AnalyzedJob, CollectionReport, GapStat, LanguageRequirement, SavedCard
 from job_agent.resume import read_resume_bytes
 from job_agent.schemas import MatchResult, Status
 
@@ -114,7 +114,7 @@ def test_popup_lookup_other_errors_have_hint():
 
 
 def test_manifest_version():
-    assert json.loads(read("manifest.json"))["version"] == "0.6.0"
+    assert json.loads(read("manifest.json"))["version"] == "0.7.0"
 
 
 # ---- W3-3 新增 ----
@@ -399,7 +399,7 @@ def test_profile_prev_and_draft_price_only_in_common_js():
     掃整個 extension/（.js、.html、.json），之後新加的檔案也不能自己寫。收藏頁的說明文字用常數 PROFILE_DRAFT_COST_USD。"""
     common = read("common.js")
     assert '"profile_prev"' in common
-    assert re.search(r"^const PROFILE_DRAFT_COST_USD = 0\.01;.*估計值，W3-5 實測後更新", common, flags=re.M)
+    assert re.search(r"^const PROFILE_DRAFT_COST_USD = 0\.003;.*12/18 實測一份履歷 US\$0\.0021", common, flags=re.M)  # W3-6：換成實測值
     others = [p for p in sorted(EXT.iterdir()) if p.suffix in (".js", ".html", ".json") and p.name != "common.js"]
     assert {"collection.html", "collection.js", "popup.js", "manifest.json"} <= {p.name for p in others}
     for path in others:
@@ -518,3 +518,26 @@ def test_collection_error_messages_are_chinese():
     assert "lastError = errorInfo(res);" in js_function(js, "rematchAll")
     assert 'showError(skillsStatus, "匯入失敗", res)' in js
     assert 'showError(skillsStatus, "上傳履歷失敗", res)' in js_function(js, "uploadResume")
+
+
+# ---- W3-6：語言要求另外列（L5） ----
+
+def test_languages_text_in_common_js_uses_language_requirement_fields():
+    """「English（必備）、Japanese（加分）」只寫在 common.js 的 languagesText（小視窗和收藏頁共用）；
+    函式本體用到 LanguageRequirement 的兩個欄位：改了 DTO 的欄位名稱 → 這裡失敗，提醒要一起改擴充功能。
+    只看函式本體（和 countsText 那個測試同一個理由：skill、required 在 common.js 別的地方也可能出現）。"""
+    assert set(LanguageRequirement.model_fields) == {"skill", "required"}
+    assert "languages" in SavedCard.model_fields
+    body = js_function(read("common.js"), "languagesText")
+    for field in LanguageRequirement.model_fields:
+        assert re.search(rf"\.{field}\b", body), f"common.js 的 languagesText 沒用到 LanguageRequirement 的 {field}"
+    assert "必備" in body and "加分" in body
+
+
+@pytest.mark.parametrize("name", ["popup.js", "collection.js"])
+def test_popup_and_collection_show_languages(name):
+    """小視窗的卡片、收藏頁的單份報告都讀 card.languages，用 common.js 的 languagesText（不各寫一份格式）。"""
+    js = read(name)
+    assert re.search(r"\bcard\.languages\b", js), f"{name} 沒用到 card.languages"
+    assert "languagesText(card.languages)" in js, f"{name} 應該用 common.js 的 languagesText"
+    assert "function languagesText" not in js, f"{name} 不能自己定義 languagesText"

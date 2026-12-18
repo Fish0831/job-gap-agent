@@ -45,7 +45,7 @@ const RESUME_EXTENSIONS = resumeInput.accept.split(",");
 // 履歷檔上限，和 api/main.py 的 MAX_RESUME_BYTES 同值（tests 守）。瀏覽器先擋：超過的不送，不用傳幾 MB 才被 413 擋下
 const MAX_RESUME_BYTES = 5 * 1024 * 1024;
 // 產生草稿大概要多久：寫在說明和「產生中」兩個地方
-const DRAFT_TIME = "20–60 秒";
+const DRAFT_TIME = "15–40 秒";
 // 取代技能清單之後（用草稿、匯入 profile.yaml），原本有技能清單時的提示：上一份留著，可以換回來
 const KEPT_PREVIOUS_HINT = "原本那一份還留著：按「還原上一份技能清單」可以換回來";
 // 全部重新比對遇到這幾種錯誤就停：剩下的每一份都會一樣失敗，再送沒有意義
@@ -411,6 +411,10 @@ function renderDetail(card) {
   const box = el("div");
   const gaps = gapItems(card.top_gaps, card.top_gap_status);
   box.appendChild(el("div", `最該補：${gaps.length ? gaps.join("、") : "沒有必備缺口"}`, "section"));
+  // 語言要求（L5）：「最該補」下面一行小字，和小視窗同一個格式（common.js 的 languagesText）；不算缺口、不標有沒有，空的不顯示
+  if (card.languages?.length) {
+    box.appendChild(el("div", `語言要求：${languagesText(card.languages)}`, "small"));
+  }
   for (const [heading, required] of [["必備", true], ["加分", false]]) {
     const results = card.results.filter((m) => m.required === required);
     box.appendChild(el("h4", `${heading}（${results.length}）`));

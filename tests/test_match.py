@@ -2,8 +2,11 @@ from pathlib import Path
 
 import pytest
 
-from job_agent.match import MappingResult, dedupe, exact_match, match
-from job_agent.normalize import key
+from job_agent.anyof import normalize_groups
+from job_agent.llm import model_for
+from job_agent.market import Run, job_fit
+from job_agent.match import MappingResult, _prepare, build_user, dedupe, exact_match, fingerprint, match
+from job_agent.normalize import drop_languages, drop_soft, key, unify
 from job_agent.schemas import JobRequirements, Profile, Requirement
 
 PROFILE = Profile.from_yaml(Path(__file__).parent.parent / "profile.example.yaml")
@@ -196,3 +199,45 @@ def test_save_trajectory_false_writes_no_trajectory(tmp_path, monkeypatch, fake)
     assert client.calls == 1
     assert not (tmp_path / "trajectories").exists()
 
+
+# ===== 語言要求另外列（L5，W3-6）=====
+
+def test_match_drops_languages_and_fit_is_same_as_without_them(tmp_path, monkeypatch, fake):
+    """必備 English 不進比對結果、不問模型 → 適合度、要問模型的內容（指紋）都和「同一份職缺拿掉 English」一樣。
+    English 在「英文或日文」群組裡也一樣拿掉（整組都是語言 → 群組跟著消失）。"""
+    monkeypatch.chdir(tmp_path)
+    with_lang = job(req("Python"), req("English"), req("Containerization"), req("English Proficiency", required=False),
+                    greq("英文", "g1"), greq("日文", "g1"))
+    without = job(req("Python"), req("Containerization"))
+
+    results, stats = match(with_lang, small_profile(), fake(SAME_DOCKER), synonyms={})
+    expected, expected_stats = match(without, small_profile(), fake(SAME_DOCKER), synonyms={})
+
+    assert [m.skill for m in results] == ["Python", "Containerization"]
+    assert results == expected
+    assert job_fit(Run("a", with_lang, results)).fit == job_fit(Run("b", without, expected)).fit
+    assert stats["answer"].fingerprint == expected_stats["answer"].fingerprint   # 模型被問的是同一件事
+
+
+def test_job_without_languages_keeps_same_question_and_fingerprint():
+    """沒有語言要求的職缺：drop_languages 原樣回傳 → _prepare 的結果、送給模型的 user 字串、指紋都和這次改動前一樣
+    → 瀏覽器存的舊回答照樣對得上，不會跑進「要重新比對」。
+    「改動前」照舊的 A 段寫一次（drop_soft → unify → dedupe → normalize_groups，沒有 drop_languages）。
+    名稱裡有 Language 的技術能力（NLP、Large Language Models、Programming Language）不能被當成語言要求。"""
+    reqs = [req("Python"), req("Containerization"), req("Natural Language Processing"),
+            req("Large Language Models", required=False), req("Programming Language"), req("Communication"),
+            greq("Go", "g1"), greq("Rust", "g1")]
+    job_ = job(*reqs)
+    profile = small_profile()
+    assert drop_languages(job_.requirements) == job_.requirements
+
+    before = normalize_groups(dedupe(unify(drop_soft(job_.requirements), {})))   # 這次改動前的 _prepare A 段
+    _, before_unmatched = exact_match(before, profile, {})
+    now, _, now_unmatched = _prepare(job_, profile, {})
+
+    assert now == before
+    assert build_user(now_unmatched, profile) == build_user(before_unmatched, profile)
+    model = model_for("match")
+    assert (fingerprint(model, build_user(now_unmatched, profile))
+            == fingerprint(model, build_user(before_unmatched, profile)))
+    assert "Natural Language Processing" in build_user(now_unmatched, profile)   # 還是會問模型

@@ -21,6 +21,7 @@ from evals.metrics import mean, overlap_at_k, pct
 from job_agent.match import dedupe
 from job_agent.normalize import (
     SOFT_SKILLS,
+    drop_languages,
     drop_soft,
     key,
     load_synonyms,
@@ -36,8 +37,9 @@ TOP_K = 10
 
 
 def processed(job: JobRequirements, synonyms: dict[str, str]) -> list[Requirement]:
-    """和比對用同一套規則：去軟實力 → 統一名稱 → 同一份職缺重複的合併。"""
-    return dedupe(unify(drop_soft(job.requirements), synonyms))
+    """和比對用同一套規則：去軟實力、語言要求 → 統一名稱 → 同一份職缺重複的合併。
+    語言要求（L5）不進需求排名：幾乎每份 104 職缺都有 English，留著會擠進前 10 名、蓋過真正的技術需求。"""
+    return dedupe(unify(drop_languages(drop_soft(job.requirements)), synonyms))
 
 
 def demand_table(jobs: list[tuple[str, list[Requirement]]]) -> dict[str, dict]:

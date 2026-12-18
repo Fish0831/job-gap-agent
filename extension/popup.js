@@ -406,6 +406,12 @@ function renderCard(card, report, extra) {
   // 必備條件的三種狀態數量（格式在 common.js 的 countsText，收藏頁的表格用同一個）
   cardBox.appendChild(el("div", `必備條件：${countsText(card.required_counts)}`, "section"));
 
+  // 語言要求（L5）：另外一行小字，不算進上面的必備條件、不標有沒有（格式在 common.js 的 languagesText，收藏頁的單份報告用同一個）。
+  // 空的就不顯示。?.：擴充功能更新了、本機服務還是舊版時（回應沒有 languages），卡片照樣畫得出來
+  if (card.languages?.length) {
+    cardBox.appendChild(el("div", `語言要求：${languagesText(card.languages)}`, "small"));
+  }
+
   // 最該補的必備技能：順序就是伺服器排好的優先順序，這裡不重排。
   // 每一項標「缺」或「部分」（格式在 common.js 的 gapItems，收藏頁的單份報告用同一個）
   if (card.top_gaps.length) {

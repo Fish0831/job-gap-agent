@@ -12,7 +12,7 @@ import pytest
 from job_agent import extract, llm, market, service
 from job_agent import match as match_module
 from job_agent.urls import clean_url
-from job_agent.dto import AnalyzedJob, CollectionReport, RematchResult, SavedJob
+from job_agent.dto import AnalyzedJob, CollectionReport, LanguageRequirement, RematchResult, SavedJob
 from job_agent.llm import DEFAULT_MODEL, cost_of
 from job_agent.match import MappingResult, NotCached, StoredAnswer, match, match_from_answer
 from job_agent.pagetext import clean_page_text
@@ -383,3 +383,86 @@ def test_collection_report_empty_and_duplicate(fake, env, monkeypatch):
     with pytest.raises(ValueError) as info:
         service.collection_report(PROFILE, dup)
     assert KEY_B not in str(info.value)                                 # 訊息不放網址或職缺內容
+
+
+# ===== 語言要求另外列（L5，W3-6）=====
+
+# D：有語言要求。English 先以加分出現、後面又以必備出現（English (Fluent)）→ 只留一個、必備優先、位置照第一次；
+# japanese 重複（同樣是加分）→ 留第一個；NLP 名稱有 Language 但是技術能力 → 照常比對
+EXTRACTED_D = {**EXTRACTED_A, "title": "AI Engineer（外商）", "requirements": [
+    r("English", required=False, original="英文聽說讀寫中等"), r("Python"), r("Japanese", required=False),
+    r("English (Fluent)", original="英文流利"), r("Kubernetes"), r("japanese", required=False), r("TOEIC", required=False),
+    r("Natural Language Processing", required=False),
+]}
+MAPPING_D = {"mappings": [none("Kubernetes"), none("Natural Language Processing")]}
+JOB_D = JobRequirements.model_validate(EXTRACTED_D)
+# 同一份職缺拿掉語言要求：卡片的適合度、缺口要和它一樣
+JOB_D_NO_LANG = JobRequirements.model_validate({**EXTRACTED_D, "requirements": [
+    r("Python"), r("Kubernetes"), r("Natural Language Processing", required=False)]})
+KEY_D = clean_url("https://www.104.com.tw/job/4ddd4")
+LANGUAGE_WORDS = ("English", "Japanese", "japanese", "TOEIC")
+
+
+def test_collection_report_lists_languages_separately(fake, env, monkeypatch):
+    jobs = [SavedJob(key=KEY_D, requirements=JOB_D, answer=answer_for(fake, JOB_D, MAPPING_D)),
+            SavedJob(key=KEY_B, requirements=JOB_B, answer=None)]
+    expected, _ = match(JOB_D_NO_LANG, PROFILE, fake(MAPPING_D), save_trajectory=False)
+    forbid_claude(monkeypatch)
+
+    report = service.collection_report(PROFILE, jobs)
+
+    assert report.stale == []
+    card = next(c for c in report.cards if c.key == KEY_D)
+    assert card.languages == [LanguageRequirement(skill="English (Fluent)", required=True),
+                              LanguageRequirement(skill="Japanese", required=False),
+                              LanguageRequirement(skill="TOEIC", required=False)]
+    assert card.required == ["Python", "Kubernetes"]
+    assert card.preferred == ["Natural Language Processing"]
+    assert card.required_counts == {"have": 1, "partial": 0, "missing": 1}
+    assert card.top_gaps == ["Kubernetes"]
+    assert card.results == expected
+    assert card.fit == market.job_fit(market.Run(KEY_D, JOB_D_NO_LANG, expected)).fit == 0.5
+    assert next(c for c in report.cards if c.key == KEY_B).languages == []   # 沒有語言要求 → 空清單
+    stat_skills = [g.skill for g in report.top_gaps + report.strengths]
+    for word in LANGUAGE_WORDS:
+        assert all(word not in s for s in card.required + card.preferred + card.top_gaps + stat_skills), word
+        assert all(word not in m.skill for m in card.results), word
+    assert files(env) == []
+
+
+def test_old_answer_with_language_becomes_stale(fake, env, monkeypatch):
+    """這次改動前存的回答：要問模型的技能裡有 English → 現在不問了 → 指紋對不上 → 「要重新比對」（預期的，約 US$0.001／份）。
+    沒有語言要求的職缺（C）用同一個方法存的回答照樣對得上。舊回答的指紋照改動前的 A 段算（沒有 drop_languages）。"""
+    def old_answer(job, mapping):
+        reqs = match_module.normalize_groups(match_module.dedupe(
+            match_module.unify(match_module.drop_soft(job.requirements), {})))
+        _, unmatched = match_module.exact_match(reqs, PROFILE, {})
+        user = match_module.build_user(unmatched, PROFILE)
+        return StoredAnswer(fingerprint=match_module.fingerprint(llm.model_for("match"), user),
+                            mapping=MappingResult.model_validate(mapping))
+
+    jobs = [SavedJob(key=KEY_D, requirements=JOB_D, answer=old_answer(JOB_D, MAPPING_D)),
+            SavedJob(key=KEY_C, requirements=JOB_C, answer=old_answer(JOB_C, MAPPING_C))]
+    forbid_claude(monkeypatch)
+
+    report = service.collection_report(PROFILE, jobs)
+
+    assert report.stale == [KEY_D]
+    assert [c.key for c in report.cards] == [KEY_C]
+
+
+def test_card_required_and_preferred_drop_soft_skills_like_results(fake, env, monkeypatch):
+    """卡片的 required、preferred 和 results 同一個規則（drop_soft 再 drop_languages）：
+    必備 Communication、加分 Teamwork（SOFT_SKILLS 名單裡的）不會出現在卡片的技能清單。
+    Python、Docker 都名稱對上 → 不用問模型（answer 是 None 也排得進去），報告一樣不呼叫 Claude。"""
+    job = JobRequirements.model_validate({**EXTRACTED_A, "requirements": [
+        r("Python"), r("Communication"), r("English"), r("Docker"), r("Teamwork", required=False)]})
+    forbid_claude(monkeypatch)
+
+    report = service.collection_report(PROFILE, [SavedJob(key=KEY_B, requirements=job, answer=None)])
+
+    card = report.cards[0]
+    assert card.required == ["Python", "Docker"] == [m.skill for m in card.results if m.required]
+    assert card.preferred == [] == [m.skill for m in card.results if not m.required]
+    assert card.languages == [LanguageRequirement(skill="English", required=True)]
+    assert files(env) == []

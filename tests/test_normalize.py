@@ -1,6 +1,17 @@
 import pytest
 
-from job_agent.normalize import SYNONYMS_FILE, canonical, drop_soft, key, load_synonyms, short_company, unify
+from job_agent.normalize import (
+    SYNONYMS_FILE,
+    canonical,
+    drop_languages,
+    drop_soft,
+    is_language,
+    key,
+    language_requirements,
+    load_synonyms,
+    short_company,
+    unify,
+)
 from job_agent.schemas import Requirement
 
 
@@ -77,3 +88,56 @@ def test_canonical_drops_examples_in_parentheses():
 ])
 def test_short_company(name, expected):
     assert short_company(name) == expected
+
+
+# 語言要求（L5，W3-6）：名單＋完全相等，另外列、不進比對
+# 名單照任務說明寫一份在這裡（不從 LANGUAGE_SKILLS 讀）：名單少了哪一個，這裡會失敗
+LANGUAGE_NAMES = [
+    "English", "English Proficiency", "English Communication", "English Skills", "Business English",
+    "English Reading", "English Writing", "English Speaking", "English Listening", "Technical English",
+    "Japanese", "Japanese Proficiency", "Korean", "Chinese", "Mandarin", "Mandarin Chinese", "Cantonese",
+    "TOEIC", "TOEFL", "IELTS", "JLPT", "英文", "英語", "英文能力", "日文", "日語", "韓文", "中文", "多益",
+]
+
+
+@pytest.mark.parametrize("name", LANGUAGE_NAMES + [
+    "English (Fluent)",    # 括號裡的程度先去掉（canonical 的同一套規則）
+    "英文（中等）",          # 全形括號
+    "english",             # 大小寫
+    "ＥＮＧＬＩＳＨ",          # 全形英文字（key 先 NFKC）
+    "Business-English",    # key 去掉 -
+])
+def test_is_language_true(name):
+    assert is_language(name)
+
+
+@pytest.mark.parametrize("name", [
+    "Natural Language Processing", "Programming Language", "Vision-Language Model", "Large Language Models",
+    "LLM", "Language Models",
+    "English Teaching Platform",   # 名單外：完全相等才算，不是「包含」
+    "Python", "Communication",
+])
+def test_is_language_false(name):
+    assert not is_language(name)
+
+
+def test_drop_languages_and_language_requirements_are_complementary():
+    """兩個函式用同一個判斷：合起來剛好是原本的清單，各自保持原本的順序；不看模型標的 category。"""
+    reqs = [
+        req("Python"), req("English"), req("Natural Language Processing", required=False),
+        Requirement(skill="Japanese", original_text="日文佳", category="other", required=False),
+        req("Docker"), req("English (Fluent)"), req("Programming Language"),
+        Requirement(skill="TOEIC", original_text="多益 750", category="soft", required=True),
+    ]
+    kept, langs = drop_languages(reqs), language_requirements(reqs)
+    assert [r.skill for r in kept] == ["Python", "Natural Language Processing", "Docker", "Programming Language"]
+    assert [r.skill for r in langs] == ["English", "Japanese", "English (Fluent)", "TOEIC"]
+    assert sorted(kept + langs, key=reqs.index) == reqs     # 不多不少、沒有被改過
+    assert [r for r in reqs if r in kept] == kept and [r for r in reqs if r in langs] == langs  # 各自順序不變
+
+
+def test_drop_languages_returns_same_list_when_no_languages():
+    """沒有語言要求 → 回傳的清單和輸入一模一樣（之後送給模型的內容、指紋才不會變）。"""
+    reqs = [req("Python"), req("Large Language Models"), req("Communication", required=False)]
+    assert drop_languages(reqs) == reqs
+    assert language_requirements(reqs) == []

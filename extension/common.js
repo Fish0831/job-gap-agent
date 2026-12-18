@@ -1,5 +1,5 @@
 // 小視窗（popup.js）、背景程式（background.js）和收藏頁（collection.js）共用的東西：
-// 連線、網址 key、瀏覽器儲存、收藏的格式、兩個畫面都要用的文字格式（狀態標籤、適合度 %、必備條件數量）。
+// 連線、網址 key、瀏覽器儲存、收藏的格式、兩個畫面都要用的文字格式（狀態標籤、適合度 %、必備條件數量、語言要求）。
 // 用一般的 <script src="common.js"> 在 popup.js／collection.js 前面載入（不用 ES module）：這裡的函式和常數就是全域的，
 // 兩邊直接呼叫。MV3 不允許 inline script，所以只能是外部檔。
 // 背景程式用 importScripts("common.js") 載入：背景沒有 document → 頂層程式碼不能碰 document／window
@@ -46,6 +46,13 @@ function gapItems(gaps, statuses) {
   });
 }
 
+// 語言要求（SavedCard.languages，L5）→「English（必備）、Japanese（加分）」。呼叫端在前面加「語言要求：」。
+// 只寫必備／加分、不標有沒有：語言要求不進比對、不算缺口（伺服器已經從 results 拿掉），也還沒有使用者自己的語言能力可以對照。
+// 小視窗的卡片和收藏頁的單份報告都用這一個；欄位名稱 skill、required 和 dto.LanguageRequirement 一致由 tests/test_extension.py 守。
+function languagesText(languages) {
+  return languages.map((l) => `${l.skill}（${l.required ? "必備" : "加分"}）`).join("、");
+}
+
 // 連不上服務（apiRequest 的 status 0）時的提示：小視窗和收藏頁同一句。
 const CONNECT_ERROR = "連不上本機服務。有先執行 `python -m api` 嗎？";
 
@@ -54,7 +61,7 @@ const CONNECT_ERROR = "連不上本機服務。有先執行 `python -m api` 嗎�
 // 換模型（.env 的 EXTRACT_MODEL／MATCH_MODEL，或改 DEFAULT_MODEL）要跟著改這裡。
 const ANALYZE_COST_USD = 0.003; // 加入分析／重新分析：拆解＋比對
 const REMATCH_COST_USD = 0.001; // 重新比對：只有比對
-const PROFILE_DRAFT_COST_USD = 0.01; // 上傳履歷 → 技能清單草稿。估計值，W3-5 實測後更新
+const PROFILE_DRAFT_COST_USD = 0.003; // 上傳履歷 → 技能清單草稿。12/18 實測一份履歷 US$0.0021、13.8 秒；履歷長的會多一點，取整數往上
 
 // ---- 連線 ----
 

@@ -3,7 +3,8 @@
 兩層：
 1. key()：把寫法差異抹掉 → Scikit-Learn、scikit-learn、scikit learn 都變成 "scikitlearn"
 2. 同義詞表（skill_synonyms.yaml）：OpenAI API、Gemini API → LLM API Integration
-另外 drop_soft() 用程式擋掉軟實力（prompt 叫 LLM 跳過，它偶爾還是會拆出來）。
+另外 drop_soft() 用程式擋掉軟實力（prompt 叫 LLM 跳過，它偶爾還是會拆出來）；
+drop_languages()／language_requirements() 把語言要求（English、日文、TOEIC…）挑出來另外放（L5）。
 
 比對（match.py）和之後的市場缺口報告都用這裡，確保「同一個技能」只有一種名字。
 """
@@ -75,6 +76,43 @@ def drop_soft(requirements: list[Requirement]) -> list[Requirement]:
     有時被標成 soft），拿它決定去留會讓真正的專業能力被丟掉。名單是程式查表，結果固定。"""
     soft = {key(name) for name in SOFT_SKILLS}
     return [r for r in requirements if key(r.skill) not in soft]
+
+
+# 語言要求名單（L5，W3-6）：104 的「語文條件」讓幾乎每份職缺都有 English。它是真的條件、不能刪，
+# 但放在技能缺口裡會蓋過真正的技術缺口、也會拉低適合度 → 比對和統計前拿出來，卡片上另外顯示。
+# 拆解規則（extract.SYSTEM）不改：模型照樣拆出來，程式拿去另外放。看到漏網的就加一行。
+LANGUAGE_SKILLS = {
+    "English", "English Proficiency", "English Communication", "English Skills", "Business English",
+    "English Reading", "English Writing", "English Speaking", "English Listening", "Technical English",
+    "Japanese", "Japanese Proficiency", "Korean", "Chinese", "Mandarin", "Mandarin Chinese", "Cantonese",
+    "TOEIC", "TOEFL", "IELTS", "JLPT",
+    "英文", "英語", "英文能力", "日文", "日語", "韓文", "中文", "多益",
+}
+_LANGUAGE_KEYS = {key(name) for name in LANGUAGE_SKILLS}
+
+
+def is_language(name: str) -> bool:
+    """名稱是不是語言要求：先去掉括號的說明（canonical 的同一套規則，「English (Fluent)」→「English」），
+    再用 key() 和名單「完全相等」。
+    不用「包含」：Natural Language Processing、Programming Language、Large Language Models 都含 Language，
+    但都是技術能力，被當成語言要求拿掉的話，真正的技術缺口反而會消失。
+    canonical 傳空的同義詞表：這裡只要去括號；同義詞表是技能的統一名稱，不管語言。"""
+    return key(canonical(name, {})) in _LANGUAGE_KEYS
+
+
+def drop_languages(requirements: list[Requirement]) -> list[Requirement]:
+    """去掉語言要求（和 drop_soft 一樣只看名稱，不看模型標的 category）。比對、適合度、市場統計都用這個。
+    沒有語言要求的清單原樣回傳（同樣的元素、同樣的順序）→ 送給模型的內容和指紋不變，瀏覽器存的回答照樣對得上。
+    已知限制：技術和語言混在同一個「A 或 B」群組（例如「Python 或 English」）時，English 拿掉後群組只剩 1 個成員，
+    之後 normalize_groups 會取消群組 → Python 變成一定要（比職缺寫的嚴格）。實際上語言群組多半整組都是語言
+    （「英文或日文」→ 整組拿掉，沒有這個問題），所以先不處理。"""
+    return [r for r in requirements if not is_language(r.skill)]
+
+
+def language_requirements(requirements: list[Requirement]) -> list[Requirement]:
+    """只留語言要求（drop_languages 的另一半，同一個判斷）→ 卡片另外顯示用。照原本的順序、不去重：
+    兩個函式合起來剛好是原本的清單；去重複、必備優先是顯示的事（service._saved_card）。"""
+    return [r for r in requirements if is_language(r.skill)]
 
 # 公司名稱結尾的法律形式：長的放前面（「股份有限公司」的結尾也是「有限公司」，先比短的會剩下「股份」）
 _COMPANY_SUFFIXES = ("股份有限公司", "有限公司")

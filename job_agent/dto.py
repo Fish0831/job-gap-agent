@@ -45,6 +45,14 @@ class SavedJob(BaseModel):
     answer: StoredAnswer | None = None
 
 
+class LanguageRequirement(BaseModel):
+    """卡片上另外列的一個語言要求（L5，W3-6）：只有名稱和必備／加分。
+    不標有沒有：語言要求不進比對（match._prepare 拿掉了），也還沒有「使用者自己的語言能力」可以對照。"""
+
+    skill: str                       # 拆解出來的名稱（原樣，例如 English、English (Fluent)、日文）
+    required: bool
+
+
 class SavedCard(BaseModel):
     """一份收藏的卡片（service._saved_card 組）。小視窗和收藏頁都從這裡拿 → 顯示的一定一樣。"""
 
@@ -56,8 +64,9 @@ class SavedCard(BaseModel):
     top_gaps: list[str]              # 必備缺口前 5 個（report.gaps 的順序）
     top_gap_status: list[str]        # 和 top_gaps 同順序、同長度："missing" 或 "partial"
     no_evidence: list[str]           # service.no_evidence
-    required: list[str]              # 必備技能名稱，照拆解的順序
-    preferred: list[str]             # 加分技能名稱
+    required: list[str]              # 必備技能名稱，照拆解的順序（不含軟實力、語言要求，和 results 一致）
+    preferred: list[str]             # 加分技能名稱（同上）
+    languages: list[LanguageRequirement]  # 語言要求，照拆解的順序；同一份重複的只留一個、必備優先（service.languages）
     rank: int                        # 在這次排名的收藏裡排第幾（market.rank_jobs，1 起算）
     results: list[MatchResult]       # 完整比對（給單份報告用：每個技能的狀態、理由、證據）
 

@@ -74,6 +74,24 @@ def test_samples_eval_flags_and_top10(tmp_path):
     assert "樣本檢查" in samples_eval.to_markdown(r)
 
 
+
+def test_samples_eval_processed_drops_languages(tmp_path):
+    """語言要求（L5）不進需求排名：processed 和比對同一套規則，拿掉 English、TOEIC；名稱有 Language 的技術能力照留。
+    就算每份都有必備 English，前 10 名也不會出現它。"""
+    job = JobRequirements(title="x", requirements=[
+        req("English"), req("Python"), req("TOEIC", required=False), req("English (Fluent)"),
+        req("Natural Language Processing", required=False),
+    ])
+    assert [r.skill for r in samples_eval.processed(job, {})] == ["Python", "Natural Language Processing"]
+
+    path = write_samples(tmp_path, [
+        ("01", "ai-app", [req("English"), req("Python")]),
+        ("02", "ai-app", [req("English"), req("RAG"), req("英文", required=False)]),
+    ])
+    r = samples_eval.evaluate(path, synonyms={})
+    assert [name for name, _, _ in r["top10"]] == ["Python", "RAG"]
+
+
 # ===== extract_eval（L0＋L1）=====
 
 BODY = """【工作內容】
